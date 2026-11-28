@@ -264,7 +264,9 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
                 }, ensure_ascii=False)
             if row.get("gpt_v2_status") is not None:
                 analysis = _json_object(row.get("gpt_v2_analysis_json"))
-                row["gpt_v2_export_version"] = "pr144-v2" if analysis.get("prompt_version") == "stop-loss-aware-ko-v2" else "pr144-v1"
+                row["gpt_v2_export_version"] = "pr144-v2" if analysis.get("prompt_version") in {
+                    "stop-loss-aware-ko-v2", "stop-loss-aware-ko-v2.1",
+                } else "pr144-v1"
             performance = metadata_payload.get("gpt_shadow_v1_performance")
             if performance:
                 row["gpt_v2_v1_performance_json"] = json.dumps(performance)

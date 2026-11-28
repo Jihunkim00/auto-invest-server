@@ -16,6 +16,7 @@ from app.db.models import KisGptShadowObservation, KisGptShadowRequest, QuantABO
 from app.scripts.check_kis_gpt_models import check_models
 from app.scripts.compare_kis_gpt_models import compare_stored_prompt
 from app.scripts.export_quant_abc_logs import read_rows, usage_comparisons, v2_comparisons
+from app.services import kis_gpt_shadow_service
 from app.services.kis_gpt_shadow_service import PROMPT_VERSION, SCORE_VERSION, WEIGHTS, StopLossGptAdvisor, schedule_snapshot
 from app.services.kis_gpt_usage import (
     ShadowRequestError, read_pricing, reserve_request, token_cost, validate_v2_model,
@@ -190,6 +191,29 @@ def test_model_failure_is_explicit_and_budget_admission_is_atomic(sessions):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(reserve, ("a", "b"))) == ["admitted", "shadow_budget_exceeded"]
+
+
+def test_late_provider_response_keeps_usage_and_cannot_complete_analysis(sessions, monkeypatch):
+    elapsed = 10.0
+    monkeypatch.setattr(kis_gpt_shadow_service, "time", SimpleNamespace(perf_counter=lambda: elapsed))
+
+    class LateOpenAI(FakeOpenAI):
+        def create(self, **kwargs):
+            nonlocal elapsed
+            elapsed += 2.0
+            return super().create(**kwargs)
+
+    fake = LateOpenAI()
+    advisor = StopLossGptAdvisor(_settings(), client_factory=lambda **_: fake)
+    key = "test:005930:late"
+    with pytest.raises(TimeoutError):
+        advisor.analyze({"effective_schedule_snapshot": _schedule(), "features": {"price_action_support": True}}, 1,
+                        sessions=sessions, request_key=key, observation_key="test:005930", profile_id=1)
+    with sessions() as db:
+        usage = json.loads(db.get(KisGptShadowRequest, key).usage_json)
+        assert usage["status"] == "openai_v2_request_timeout"
+        assert usage["output_tokens"] == 500
+        assert usage["estimated_cost_usd"] > 0
 
 
 def test_legacy_prompt_stays_daily_and_usage_rolls_up_without_reasoning_double_count():

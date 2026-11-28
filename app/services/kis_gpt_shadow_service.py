@@ -33,7 +33,7 @@ from app.services.reversal_quant_service import ReversalQuantService, _normalize
 
 logger = logging.getLogger(__name__)
 SCORE_VERSION = "stop-loss-aware-v2.1"
-PROMPT_VERSION = "stop-loss-aware-ko-v2"
+PROMPT_VERSION = "stop-loss-aware-ko-v2.1"
 V2_EXPERIMENT = "shadow_configured_v2"
 METHOD_EXPERIMENT = "shadow_v2_prompt_v1_model_v1"
 MAX_OUTPUT_TOKENS = 3072
@@ -256,6 +256,9 @@ class StopLossGptAdvisor:
             if type(parsed.get("confidence")) not in (float, int):
                 raise ValueError("missing_confidence")
             scores = score_judgments(parsed, evidence["features"]["price_action_support"], available)
+            if time.perf_counter() > deadline:
+                terminal = "openai_v2_request_timeout"
+                raise TimeoutError
             terminal = "completed" if len(available) == 2 else "partial"
         except APIError as exc:
             terminal = provider_error(exc)
@@ -665,6 +668,9 @@ class KisGptShadowWorker:
             "broad_code": broad_code, "broad_relative_returns": broad_relative,
             "broad_retrieved_at": broad_data[0].isoformat() if broad_data else None,
         }
+        verified_events = [event for event in event_context["events"] if event["verification_status"] == "verified"]
+        ex_dividend_available = any(event["event_type"] == "ex_dividend_date" and event.get("event_date")
+                                    for event in verified_events)
         contexts.update(
             sector_context=sector_context,
             execution_pressure_context={
@@ -690,11 +696,12 @@ class KisGptShadowWorker:
                 "event_count": len(event_context["events"]),
                 "event_status": event_context["status"],
                 "dividend_retrieval_status": "successfully_retrieved" if event_context["dividend_available"] else "unavailable",
+                "ex_dividend_retrieval_status": "successfully_retrieved" if ex_dividend_available else "unavailable",
                 "disclosure_retrieval_status": "not_requested" if not disclosures else
                 "successfully_retrieved" if disclosures.get("available") else "unavailable",
                 "retrieved_at": event_context["dividend_retrieved_at"],
                 "catalyst": event_context["catalyst"],
-                "verified_events": [event for event in event_context["events"] if event["verification_status"] == "verified"],
+                "verified_events": verified_events,
                 "recent_disclosures": event_context["recent_disclosures"],
             },
             stop_loss_context={

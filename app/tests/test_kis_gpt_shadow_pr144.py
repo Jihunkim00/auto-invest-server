@@ -270,6 +270,7 @@ def test_independent_shadow_worker_bounded_persistence_and_export(isolated_db, m
     assert advisor.evidence["effective_schedule_snapshot"]["effective_take_profit_pct"] == .03
     assert advisor.evidence["effective_schedule_snapshot"]["gpt_short_horizon_minutes"] == 17
     assert "corporate_event_context" in advisor.evidence
+    assert advisor.evidence["corporate_event_context"]["ex_dividend_retrieval_status"] == "unavailable"
     assert advisor.evidence["daily_context"]["timeframe"] == "1d"
     assert advisor.evidence["10m_context"]["timeframe"] == "10m"
     with sessions() as db:
