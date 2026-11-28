@@ -51,7 +51,7 @@ The worker starts with FastAPI and uses these environment settings.
 | --- | --- | --- |
 | `KIS_GPT_SHADOW_WORKERS` | 2 | 1–8 concurrent runs |
 | `KIS_GPT_SHADOW_QUEUE_SIZE` | 2 | 0–20 waiting runs |
-| `KIS_GPT_SHADOW_DEADLINE_SECONDS` | 25 | 1–120 seconds from snapshot handoff |
+| `KIS_GPT_SHADOW_DEADLINE_SECONDS` | 60 | 1–120 seconds from snapshot handoff |
 | `KIS_GPT_SHADOW_KIS_CONCURRENCY` | 1 | 0–4 additional in-flight reads |
 | `KIS_GPT_SHADOW_OPENAI_CONCURRENCY` | 1 | 0–4 additional in-flight calls |
 | `KIS_GPT_SHADOW_CALENDAR_TTL_SECONDS` | 21600 | 60–86400 seconds |
@@ -60,7 +60,7 @@ The worker starts with FastAPI and uses these environment settings.
 
 Both branches reuse the ranked universe and the original quote, daily and one-minute stock reads. The bounded shadow queue receives an immutable serialization when legacy Pattern B has supplied the shared minute data and before legacy Pattern C starts. Legacy C and GPT continue immediately. The V2 worker uses separate SQLAlchemy sessions and separate KIS and OpenAI capacity. The KIS worker uses cached tokens, a minimum spacing of two seconds or twice the configured production read spacing, and zero retries. Additional calls are best effort when capacity is available. At most one shadow OpenAI call is issued per C-qualified candidate, for up to five candidates. Each call contains both horizons. The independent worker commits pending and terminal rows by observation key and uses the analysis deadline to discard late scores. V1 records its decision independently.
 
-The 25-second default is a single budget from the snapshot handoff through the whole V2 run. Queue wait, context collection, the wait for an available OpenAI lane, and all sequential requests for that run use the same budget. Each request gets the remaining time. A late response may still supply billable token usage, which is recorded with its timeout reason. The associated shadow observation stays timed out with no GPT score or shadow eligibility.
+The 60-second default is a single budget from the snapshot handoff through the whole V2 run. An explicit `KIS_GPT_SHADOW_DEADLINE_SECONDS` value still takes precedence. Queue wait, context collection, the wait for an available OpenAI lane, and all sequential requests for that run use the same budget. Each request gets the remaining time. A late response may still supply billable token usage, which is recorded with its timeout reason. The associated shadow observation stays timed out with no GPT score or shadow eligibility.
 
 ## Scoring and corporate events
 

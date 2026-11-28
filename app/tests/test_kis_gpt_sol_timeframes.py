@@ -11,7 +11,7 @@ from openai import NotFoundError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.models import KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
 from app.scripts.check_kis_gpt_models import check_models
 from app.scripts.compare_kis_gpt_models import compare_stored_prompt
@@ -95,6 +95,14 @@ def sessions(tmp_path):
         table.__table__.create(engine)
     yield sessionmaker(bind=engine)
     engine.dispose()
+
+
+def test_shadow_deadline_defaults_to_sixty_and_preserves_override(monkeypatch):
+    monkeypatch.delenv("KIS_GPT_SHADOW_DEADLINE_SECONDS", raising=False)
+    assert Settings(_env_file=None).kis_gpt_shadow_deadline_seconds == 60.0
+
+    monkeypatch.setenv("KIS_GPT_SHADOW_DEADLINE_SECONDS", "25")
+    assert Settings(_env_file=None).kis_gpt_shadow_deadline_seconds == 25.0
 
 
 def test_model_defaults_reasoning_and_exact_project_probe():

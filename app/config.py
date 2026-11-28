@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     kis_daily_bars_cache_ttl_seconds: float = 86400.0
     kis_gpt_shadow_workers: int = 2
     kis_gpt_shadow_queue_size: int = 2
-    kis_gpt_shadow_deadline_seconds: float = 25.0
+    kis_gpt_shadow_deadline_seconds: float = 60.0
     kis_gpt_shadow_openai_concurrency: int = 1
     kis_gpt_shadow_kis_concurrency: int = 1
     kis_gpt_shadow_calendar_ttl_seconds: int = 21600
