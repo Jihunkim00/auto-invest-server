@@ -1,0 +1,2 @@
+observation_key,symbol,a_gpt_buy_score,gpt_v2_export_version,gpt_v2_status,gpt_v2_analysis_json,gpt_v1_usage_json,gpt_v2_usage_json,gpt_v2_model_comparison_json
+example:005930,005930,68,pr144-v2,partial,"{""prompt_version"":""stop-loss-aware-ko-v2"",""gpt_buy_score_short"":72,""gpt_buy_score_long"":null,""gpt_buy_score_v2"":null}","{""model"":""gpt-6-luna"",""reasoning_effort"":""xhigh"",""estimated_cost_usd"":0.0009516}","{""model"":""gpt-6.2-sol"",""reasoning_effort"":""medium"",""estimated_cost_usd"":0.019032}",

@@ -50,8 +50,9 @@ def load_sector_mapping(directory, decision):
                     if len(line) < width + 21:
                         continue
                     symbol, sector = line[:9].strip(), line[-width + 3:-width + 7]
-                    if re.fullmatch(r"[0-9]{6}", symbol) and re.fullmatch(r"[0-9]{4}", sector) and sector != "0000":
-                        mapping[symbol] = (sector, broad_code)
+                    if re.fullmatch(r"[0-9]{6}", symbol):
+                        valid_sector = bool(re.fullmatch(r"[0-9]{4}", sector) and sector != "0000")
+                        mapping[symbol] = (sector if valid_sector else None, broad_code, line[21:-width].strip())
         except (OSError, UnicodeError):
             continue
     return mapping

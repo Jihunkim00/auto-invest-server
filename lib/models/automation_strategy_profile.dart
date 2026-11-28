@@ -27,6 +27,7 @@ class AutomationStrategyProfile {
   Map<String, dynamic> get entry => _map(settings['entry']);
   Map<String, dynamic> get monitoring => _map(settings['monitoring']);
   Map<String, dynamic> get gptAnalysis => _map(settings['gpt_analysis']);
+  Map<String, dynamic> get gptAnalysisRuntime => _map(raw['gpt_analysis_runtime']);
   Map<String, dynamic> get effectiveExit => _map(_map(raw['effective_settings'])['exit']);
   Map<String, dynamic> get exit => _map(settings['exit']);
   Map<String, dynamic> get operation => _map(settings['operation']);

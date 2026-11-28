@@ -114,13 +114,19 @@ def adjusted_daily(daily, events, decision):
     return adjusted, applied
 
 
+def _atr(bars):
+    if len(bars) < 2:
+        return None
+    sample = bars[-15:]
+    return fmean(max(bar["high"] - bar["low"], abs(bar["high"] - prev["close"]),
+                    abs(bar["low"] - prev["close"])) for prev, bar in zip(sample, sample[1:]))
+
+
 def _frame_features(bars, price):
     if len(bars) < 2:
         return {"bar_count": len(bars)}
     prior, last = bars[-2:]
-    recent = bars[-14:]
-    atr = fmean(max(bar["high"] - bar["low"], abs(bar["high"] - prev["close"]),
-                    abs(bar["low"] - prev["close"])) for prev, bar in zip(recent, recent[1:]))
+    atr = _atr(bars)
     return {
         "bar_count": len(bars), "recent_candles": bars[-3:],
         "return": last["close"] / prior["close"] - 1,
@@ -133,7 +139,8 @@ def _frame_features(bars, price):
     }
 
 
-def build_features(*, minute, frames, daily, entry, entry_source, schedule, session_open=None):
+def build_features(*, minute, frames, daily, entry, entry_source, schedule, session_open=None,
+                   decision=None):
     bars = list(minute.values())
     trend = {f"{m}m": _frame_features(rows, entry) for m, rows in frames.items()}
     volumes = [bar["volume"] for bar in bars]
@@ -181,7 +188,8 @@ def build_features(*, minute, frames, daily, entry, entry_source, schedule, sess
         "down_candle_volume_change_10m": pressure[1] / pressure[0] - 1 if pressure[0] else None,
         "session_vwap": vwap, "entry_vs_vwap_pct": entry / vwap - 1 if vwap else None,
         "vwap_session_coverage": "from_open" if minute and min(minute) == session_open
-        and max(minute) - min(minute) == MINUTE * (len(minute) - 1) else "partial",
+        and max(minute) - min(minute) == MINUTE * (len(minute) - 1)
+        and (decision is None or decision - (max(minute) + MINUTE) < MINUTE) else "partial",
         "vwap_reclaim": not all(vwap_state) and bool(vwap_state[-1]) if vwap_state else None,
         "vwap_above_last_five": sum(vwap_state[-5:]) if len(vwap_state) >= 5 else None,
         "vwap_retest": (
@@ -201,3 +209,89 @@ def build_features(*, minute, frames, daily, entry, entry_source, schedule, sess
             and trend["10m"].get("return", 0) > 0
         ),
     }
+
+
+def indicator_context(*, timeframe, source, count, latest, decision, status, requested=True):
+    return {
+        "timeframe": timeframe, "source": source, "bar_count": count,
+        "latest_completed_candle_at": latest.isoformat() if latest else None,
+        "freshness_seconds": max(0, (decision - latest).total_seconds()) if latest else None,
+        "status": status, "retrieval_status": (
+            "not_requested" if not requested else "successfully_retrieved" if count else "unavailable"
+        ),
+    }
+
+
+def timeframe_contexts(*, minute, frames, daily, features, item, entry, decision, opened):
+    from app.services.market_calendar_service import MarketCalendarService
+    from app.services.reversal_quant_service import _daily_metrics, _ema
+
+    calendar = MarketCalendarService()
+    prior_day = decision.date() - timedelta(days=1)
+    while not calendar.is_trading_day("KR", prior_day):
+        prior_day -= timedelta(days=1)
+
+    by_date = {at.date(): row for row in daily if (at := timestamp(row["timestamp"]))}
+    prior = by_date.get(prior_day)
+    latest_day = max(by_date, default=None)
+    close_config = calendar.get_close_time_for_date("KR", latest_day, "15:30") if latest_day else None
+    latest_daily_at = timestamp(f"{latest_day}T{close_config}") if latest_day else None
+    closes = [row["close"] for row in daily]
+    d_atr = _atr(daily)
+    contexts = {
+        "daily_context": {
+            **indicator_context(timeframe="1d", source=item.get("daily_source") or "kis_daily_ohlcv",
+                                count=len(daily), latest=latest_daily_at, decision=decision,
+                                status="available" if prior else "stale" if daily else "unavailable"),
+            "role": "broader_trend_only", "price_basis": item.get("daily_price_basis"),
+            "ema20": _ema(closes, 20)[-1] if len(closes) >= 20 else None,
+            "ema50": _ema(closes, 50)[-1] if len(closes) >= 50 else None,
+            "rsi": _daily_metrics(daily).get("rsi"),
+            "atr": d_atr, "atr_pct_of_entry": d_atr / entry if d_atr is not None else None,
+            "latest_completed_daily_close": by_date[latest_day]["close"] if latest_day else None,
+            "previous_session_date": prior_day.isoformat(),
+            "previous_session_close": prior["close"] if prior else None,
+            "previous_session_high": prior["high"] if prior else None,
+            "previous_session_low": prior["low"] if prior else None,
+            "historical_window_high": max((row["high"] for row in daily), default=None),
+            "historical_window_low": min((row["low"] for row in daily), default=None),
+        },
+    }
+    for size in (5, 10, 30, 60):
+        bars = frames[size]
+        latest = timestamp(bars[-1]["timestamp"]) + size * MINUTE if bars else None
+        metrics = features["timeframes"][f"{size}m"]
+        contexts[f"{size}m_context"] = {
+            **metrics,
+            **indicator_context(timeframe=f"{size}m", source="kis_1m_ohlcv_resampled",
+                                count=len(bars), latest=latest, decision=decision,
+                                status=("unavailable" if not bars else
+                                        "stale" if decision - latest >= (size + 10) * MINUTE else
+                                        "partial" if len(bars) < 2 else "available")),
+            "atr_pct_of_entry": metrics.get("atr_pct"),
+        }
+    end = max(minute) + MINUTE if minute else None
+    quote_time = timestamp(item.get("quote_at"))
+    live_quote = number(item.get("price"))
+    quote_valid = bool(item.get("point_in_time_quote") and quote_time and live_quote and live_quote > 0)
+    quote_status = (
+        "available" if quote_valid and decision - quote_time <= MINUTE else
+        "stale" if quote_valid else "unavailable"
+    )
+    contexts["session_context"] = {
+        **indicator_context(timeframe="regular_session_1m", source="kis_1m_ohlcv",
+                            count=len(minute), latest=end, decision=decision,
+                            status=("available" if features.get("vwap_session_coverage") == "from_open"
+                                    else "partial" if minute else "unavailable")),
+        "current_session_open": minute[opened]["open"] if opened in minute else None,
+        "current_live_quote": live_quote if quote_status == "available" else None,
+        "quote_status": quote_status, "quote_at": quote_time.isoformat() if quote_time else None,
+        "quote_retrieved_at": item.get("captured_at"),
+        **{key: features.get(key) for key in (
+            "session_high", "session_low", "session_vwap", "entry_vs_vwap_pct", "vwap_session_coverage",
+            "vwap_reclaim", "vwap_above_last_five", "vwap_retest", "rebound_pct", "pullback_from_recent_high_pct",
+            "recent_downside_pct", "support", "resistance", "resistance_distance_pct", "support_distance_pct",
+        )},
+        "vwap_method": "minute_typical_price_weighted_by_volume",
+    }
+    return contexts

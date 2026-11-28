@@ -6,12 +6,12 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from openai import OpenAI
+from openai import APIError, APITimeoutError, OpenAI
 
 from app.brokers.kis_client import KisClient, to_float
 from app.config import get_settings
@@ -56,6 +56,7 @@ from app.services.profile_universe_service import profile_price_exclusion_reason
 from app.services.quant_signal_service import QuantSignalService
 from app.services.runtime_setting_service import RuntimeSettingService
 from app.services.kis_gpt_shadow_service import ShadowSnapshot, production_gpt_request, schedule_snapshot, shadow_worker
+from app.services.kis_gpt_usage import KST, V1_PROMPT_VERSION, V1_SCORE_VERSION, read_pricing, usage_record
 from app.services.kis_stop_loss_aware_feature_service import timestamp as shadow_timestamp
 from app.services.technical_indicator_service import (
     EMPTY_TECHNICAL_INDICATORS,
@@ -107,6 +108,7 @@ class KisGptPreview:
     confidence: float | None = None
     gpt_analysis_status: str = "not_run"
     gpt_analysis_reason: str | None = None
+    request_usage: dict[str, Any] | None = None
 
 
 class KisWatchlistPreviewService:
@@ -1096,9 +1098,14 @@ class KisWatchlistPreviewService:
             point_in_time = bool(captured_at and quote_time and
                                  quote_time.date() == decision.date() and quote_time <= decision)
             frozen_candidates.append({
-                "symbol": symbol, "name": item.get("name"), "a_rank": rank, "a_score": item.get("quant_buy_score"),
+                "symbol": symbol, "name": quote.get("name"),
+                "name_source": "kis_quote" if quote.get("name") else None,
+                "a_rank": rank, "a_score": item.get("quant_buy_score"),
                 "price": item.get("current_price"), "proposed_entry_price": item.get("entry_price"),
                 "captured_at": quote_snapshot.get("captured_at"), "point_in_time_quote": point_in_time,
+                "quote_at": quote_time.isoformat() if quote_time else None,
+                "daily_source": quote_snapshot.get("daily_bars_source"),
+                "daily_price_basis": quote_snapshot.get("daily_price_basis"),
                 "known_daily_adjusted": bool(captured_at and captured_at.date() == decision.date()
                                              and quote_snapshot.get("daily_price_basis") == "kis_adjusted"),
                 "bid": quote.get("bid") if point_in_time else None,
@@ -1774,6 +1781,14 @@ class KisWatchlistPreviewService:
             "indicator_status": indicator_status,
             "indicator_payload": indicator_payload,
             "indicator_bar_count": bar_count,
+            "indicator_timeframe": "1d",
+            "indicator_semantics": {
+                "vwap": "daily_ohlcv_history_window",
+                "momentum": "5_daily_bars", "short_momentum": "5_daily_bars",
+                "recent_return": "20_daily_bars",
+                "previous_high": "historical_window_high", "previous_low": "historical_window_low",
+                "day_open": "latest_supplied_daily_open",
+            },
             "quant_buy_score": quant_buy_score,
             "quant_sell_score": quant_sell_score,
             "ai_buy_score": ai_buy_score,
@@ -1805,6 +1820,7 @@ class KisWatchlistPreviewService:
             "reason": reason,
             "gpt_reason": gpt_reason,
             "gpt_context": gpt_context,
+            **({"gpt_v1_usage": gpt.request_usage} if gpt.request_usage is not None else {}),
             "gpt_analysis_status": gpt_analysis_status,
             "gpt_analysis_reason": gpt_analysis_reason,
             "event_risk": event_risk,
@@ -1993,6 +2009,7 @@ class KisWatchlistPreviewService:
             confidence=gpt.confidence,
             gpt_analysis_status=gpt.gpt_analysis_status,
             gpt_analysis_reason=gpt.gpt_analysis_reason,
+            request_usage=gpt.request_usage,
         )
 
 
@@ -2140,7 +2157,8 @@ def _record_quant_ab_observations(
     market_regime_context: MarketRegimeTradingContext | None = None,
 ) -> int:
     experiment = payload.get("quant_experiment") or {}
-    if not (bool(experiment.get("shadow_b_enabled")) or bool(experiment.get("shadow_c_enabled"))):
+    if not (experiment.get("shadow_b_enabled") or experiment.get("shadow_c_enabled")
+            or any(item.get("gpt_v1_usage") for item in payload.get("watchlist", []))):
         return 0
     shadow = payload.get("gpt_shadow") or {}
     observation_run_key = run_key or shadow.get("run_key") or f"kis_ab_{uuid.uuid4().hex[:20]}"
@@ -2186,7 +2204,7 @@ def _record_quant_ab_observations(
     for symbol, item in a_by_symbol.items():
         shadow_b = item.get("shadow_b")
         shadow_c = item.get("shadow_c")
-        if not isinstance(shadow_b, dict) and not isinstance(shadow_c, dict):
+        if not isinstance(shadow_b, dict) and not isinstance(shadow_c, dict) and not item.get("gpt_v1_usage"):
             continue
         shadow = shadow_b if isinstance(shadow_b, dict) else {}
         c_shadow = shadow_c if isinstance(shadow_c, dict) else {}
@@ -2276,6 +2294,7 @@ def _record_quant_ab_observations(
                     } if symbol in (payload.get("gpt_shadow") or {}).get("a_top_symbols", []) else {}),
                     **({"gpt_shadow_v1_performance": payload["performance"]}
                        if "v1_decision_ready_ms" in (payload.get("performance") or {}) else {}),
+                    **({"gpt_v1_usage": item["gpt_v1_usage"]} if item.get("gpt_v1_usage") else {}),
                 },
                 ensure_ascii=False,
                 default=str,
@@ -2571,6 +2590,7 @@ class KisPreviewGptAdvisor:
         self.settings = settings or get_settings()
         self.client = client
         self.advisory_language = advisory_language
+        self.pricing = read_pricing(self.settings)
         if self.client is None and self.settings.openai_api_key:
             self.client = OpenAI(api_key=self.settings.openai_api_key, timeout=30, max_retries=0)
 
@@ -2607,6 +2627,7 @@ class KisPreviewGptAdvisor:
                 gpt_analysis_reason="OpenAI client unavailable.",
             )
 
+        usage = {}
         try:
             payload = self._call_openai(
                 symbol=symbol,
@@ -2620,13 +2641,15 @@ class KisPreviewGptAdvisor:
                 market_context=market_context,
                 disclosure_context=disclosure_context,
                 execution_context=execution_context,
+                usage=usage,
             )
-            return self._normalize_payload(
+            result = self._normalize_payload(
                 payload,
                 indicator_status=indicator_status,
                 indicator_payload=indicator_payload,
                 market_session=market_session,
             )
+            return replace(result, request_usage={**usage, "status": "completed"} if usage else None)
         except Exception as exc:
             fallback_scope = (
                 "quant-only KIS OHLCV preview"
@@ -2642,7 +2665,9 @@ class KisPreviewGptAdvisor:
                 risk_flags=["gpt_unavailable"],
                 gating_notes=[f"GPT advisory unavailable; {fallback_scope} kept hold/watch."],
                 gpt_analysis_status="failed",
-                gpt_analysis_reason=_safe_error(exc),
+                gpt_analysis_reason=type(exc).__name__ if isinstance(exc, APIError) else _safe_error(exc),
+                request_usage={**usage, "status": "timeout" if isinstance(exc, APITimeoutError) else "failed"}
+                if usage else None,
             )
 
     def _call_openai(
@@ -2659,6 +2684,7 @@ class KisPreviewGptAdvisor:
         market_context: dict[str, Any] | None = None,
         disclosure_context: dict[str, Any] | None = None,
         execution_context: dict[str, Any] | None = None,
+        usage: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self.client is None:
             raise ValueError("OpenAI client is not initialized.")
@@ -2770,13 +2796,25 @@ class KisPreviewGptAdvisor:
             ensure_ascii=False,
         )
 
-        with production_gpt_request():
-            response = self.client.responses.create(
-                model=self.settings.openai_model,
-                reasoning={"effort": self.settings.openai_reasoning_effort},
-                instructions=system_prompt,
-                input=user_prompt,
-            )
+        response = None
+        requested_at = datetime.now(KST)
+        started = time.perf_counter()
+        try:
+            with production_gpt_request():
+                response = self.client.responses.create(
+                    model=self.settings.openai_model,
+                    reasoning={"effort": self.settings.openai_reasoning_effort},
+                    instructions=system_prompt,
+                    input=user_prompt,
+                )
+        finally:
+            if usage is not None:
+                usage.update(usage_record(
+                    model=self.settings.openai_model, effort=self.settings.openai_reasoning_effort,
+                    prompt_version=V1_PROMPT_VERSION, scoring_version=V1_SCORE_VERSION,
+                    pricing=self.pricing, response=response, started=started, requested_at=requested_at,
+                    status="received" if response else "failed", experiment="legacy_baseline_v1",
+                ))
         raw_text = (response.output_text or "").strip()
         if not raw_text:
             raise ValueError("OpenAI returned empty output_text.")

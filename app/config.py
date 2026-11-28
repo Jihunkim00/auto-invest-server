@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     openai_model: str = "gpt-6-luna"
     openai_reasoning_effort: str = "xhigh"
+    openai_v2_model: str = "gpt-6.2-sol"
+    openai_v2_reasoning_effort: str = "medium"
+    openai_v2_monthly_budget_usd: float | None = None
+    openai_analysis_pricing_path: str = "config/openai_analysis_pricing.json"
     agent_chat_model: str = "gpt-5.6-luna"
     agent_chat_reasoning_effort: str = "low"
     agent_chat_temperature: float | None = None
@@ -142,6 +146,7 @@ class Settings(BaseSettings):
             "market_profiles_config_path": "market_profiles.yaml",
             "market_sessions_config_path": "market_sessions.yaml",
             "market_holidays_config_path": "market_holidays.yaml",
+            "openai_analysis_pricing_path": "openai_analysis_pricing.json",
         }
         for field_name, filename in config_paths.items():
             default_value = _config_path(DEFAULT_CONFIG_DIR, filename)

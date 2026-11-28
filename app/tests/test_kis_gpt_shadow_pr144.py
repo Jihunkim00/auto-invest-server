@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
-from app.db.models import CompanyEvent, KisGptShadowObservation, QuantABObservation
+from app.db.models import CompanyEvent, KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
 from app.schemas.kis_gpt_shadow import KisGptAnalysisSettings
 from app.scripts.export_quant_abc_logs import read_rows, v2_comparisons
 from app.services.kis_corporate_event_service import corporate_context, dividend_events
@@ -74,7 +74,7 @@ def _judgment(short=80, long=70):
 @pytest.fixture
 def isolated_db(tmp_path):
     engine = create_engine(f"sqlite:///{(tmp_path / 'pr144.db').as_posix()}")
-    for model in (CompanyEvent, QuantABObservation, KisGptShadowObservation):
+    for model in (CompanyEvent, QuantABObservation, KisGptShadowObservation, KisGptShadowRequest):
         model.__table__.create(engine)
     yield engine, sessionmaker(bind=engine)
     engine.dispose()
@@ -269,7 +269,9 @@ def test_independent_shadow_worker_bounded_persistence_and_export(isolated_db, m
         worker.close()
     assert advisor.evidence["effective_schedule_snapshot"]["effective_take_profit_pct"] == .03
     assert advisor.evidence["effective_schedule_snapshot"]["gpt_short_horizon_minutes"] == 17
-    assert "corporate_context" in advisor.evidence
+    assert "corporate_event_context" in advisor.evidence
+    assert advisor.evidence["daily_context"]["timeframe"] == "1d"
+    assert advisor.evidence["10m_context"]["timeframe"] == "10m"
     with sessions() as db:
         row = db.scalar(select(KisGptShadowObservation))
         assert row.status == status

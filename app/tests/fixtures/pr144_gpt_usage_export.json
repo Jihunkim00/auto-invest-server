@@ -1,0 +1,13 @@
+[
+  {
+    "observation_key": "example:005930",
+    "symbol": "005930",
+    "a_gpt_buy_score": 68,
+    "gpt_v2_export_version": "pr144-v2",
+    "gpt_v2_status": "partial",
+    "gpt_v2_analysis_json": "{\"prompt_version\":\"stop-loss-aware-ko-v2\",\"gpt_buy_score_short\":72,\"gpt_buy_score_long\":null,\"gpt_buy_score_v2\":null}",
+    "gpt_v1_usage_json": "{\"model\":\"gpt-6-luna\",\"reasoning_effort\":\"xhigh\",\"estimated_cost_usd\":0.0009516}",
+    "gpt_v2_usage_json": "{\"model\":\"gpt-6.2-sol\",\"reasoning_effort\":\"medium\",\"estimated_cost_usd\":0.019032}",
+    "gpt_v2_model_comparison_json": null
+  }
+]

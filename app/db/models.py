@@ -1406,6 +1406,19 @@ class KisGptShadowObservation(Base):
     outcome_json = Column(Text, nullable=True)
 
 
+class KisGptShadowRequest(Base):
+    __tablename__ = 'kis_gpt_shadow_requests'
+
+    request_key = Column(String(220), primary_key=True)
+    observation_key = Column(String(180), nullable=False, index=True)
+    profile_id = Column(Integer, nullable=False, index=True)
+    month_kst = Column(String(7), nullable=False, index=True)
+    reserved_usd = Column(Float, nullable=False, default=0.0)
+    estimated_usd = Column(Float, nullable=True)
+    usage_json = Column(Text, nullable=True)
+    comparison_json = Column(Text, nullable=True)
+
+
 class QuantABOutcome(Base):
     """Mutable, independently labelable outcome for one observation."""
 

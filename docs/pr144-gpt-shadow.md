@@ -1,5 +1,34 @@
 # PR144 Stop-Loss Aware GPT V2
 
+## Timeframes, model configuration, and usage
+
+The legacy KIS preview advisor can receive daily-only indicators with empty market context and `disclosure_context.warnings = ["not_requested"]` when called by single-symbol trading, user analysis, or the single-candidate fallback. The archived request shape does not uniquely identify the calling route. V1 keeps its prompt and scoring. Legacy VWAP describes its daily input window, both momentum keys use five daily bars, recent return uses twenty daily bars, and legacy prior high/low describe the historical window.
+
+V2 records `daily_context`, `5m_context`, `10m_context`, `30m_context`, `60m_context`, `session_context`, `execution_pressure_context`, `sector_context`, `corporate_event_context`, and `stop_loss_context`. Each includes source and availability metadata. Candle contexts carry counts, completion times and freshness. Daily ATR and intraday ATR use up to 14 true ranges, normalized by the estimated entry. Session VWAP weights completed one-minute typical prices by volume, with coverage marked partial when a minute is missing. Previous-session fields require the preceding KRX trading date. The latest daily close remains separate from the previous-session close, the session open and any verified live quote.
+
+The compact prompt includes up to three recent candles per intraday timeframe and bounded event/disclosure evidence. Price and corporate references published after the decision are excluded from the evidence supplied for that decision. Daily indicators provide broader trend context. Each horizon is evaluated independently against the effective regular close. At 14:30:06 KST, a 60-minute horizon is marked `session_truncated`. The short horizon may still receive a score and the combined score stays null. V2 validates strict JSON and confidence in the range 0 to 1. The scoring weights and thresholds apply to complete horizons.
+
+| Environment variable | Default |
+| --- | --- |
+| `OPENAI_MODEL` | `gpt-6-luna` |
+| `OPENAI_REASONING_EFFORT` | `xhigh` |
+| `OPENAI_V2_MODEL` | `gpt-6.2-sol` |
+| `OPENAI_V2_REASONING_EFFORT` | `medium` |
+| `OPENAI_ANALYSIS_PRICING_PATH` | `config/openai_analysis_pricing.json` |
+| `OPENAI_V2_MONTHLY_BUDGET_USD` | Unset. Set to `15.0` to enable the suggested ceiling |
+
+Use `python -m app.scripts.check_kis_gpt_models` for exact project-model lookup, or add `--probe` for one small billable synthetic structured response per model. The shadow worker records configuration, access, reasoning, schema and timeout errors independently with no model fallback. Schedule displays server-controlled models, efforts, profile-scoped monthly estimates and the application-wide budget.
+
+On November 28, 2026, the configured project returned the exact model IDs and passed the strict JSON probe for both variants. Luna `xhigh` took 1,039.63 ms and used 39 input and 12 output tokens. Sol `medium` took 2,363.69 ms and used 49 input and 12 output tokens. Each figure is from one synthetic request. In a separate fake-broker replay, the V1 preview took 1,274.87 ms with shadow disabled and 1,624.41 ms while the V2 response was held. Both runs selected the same candidate with the same scores, and each obtained one quote, one daily history, and one minute history. Live latency and accuracy require matched production observations.
+
+The [versioned pricing table](../config/openai_analysis_pricing.json) uses November 28, 2026 standard short-context rates in USD per million tokens. Luna input/cached input/output rates are $0.10/$0.01/$0.50. Sol rates are $2.00/$0.10/$10.00. Output already includes reasoning tokens. These estimates describe tracked synchronous KIS requests and are separate from provider-billed totals. Unknown model prices and unsupported billing tiers leave estimates null. [Official pricing](https://developers.openai.com/api/docs/pricing) · [GPT-6 Luna model](https://developers.openai.com/api/docs/models/gpt-6-luna) · [GPT-6.2 Sol model](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+
+At the supplied historical token counts of 1,736 input and 1,556 output, an uncached Sol request estimates $0.019032. At 250–500 monthly V2 requests, Sol estimates $4.76–$9.52. Adding the supplied $0.23 historical V1 reference yields about $4.99–$9.75. Actual usage depends on the prompt, reasoning and schedule. The optional budget guard reserves estimated cost atomically before V2 requests, including manual comparisons. Uncertain provider failures retain the reservation for that KST month. This is a local estimated-cost ceiling.
+
+The additive `kis_gpt_shadow_requests` table links request usage and optional controlled comparisons to the existing observation key. V1 usage is attached to the existing quant observation metadata. Exports append optional `gpt_v1_usage_json`, `gpt_v2_usage_json`, and `gpt_v2_model_comparison_json` on the current schema. `--usage-summary path.json` rolls up the exported cohort by request day/month in KST and records cost/latency sample sizes. The standalone analyzer can read these columns by name and parse the nested JSON. [JSON fixture](../app/tests/fixtures/pr144_gpt_usage_export.json) · [CSV fixture](../app/tests/fixtures/pr144_gpt_usage_export.csv)
+
+The scheduled run requests only the V1 baseline and configured V2. An operator can select one retained observation with `python -m app.scripts.compare_kis_gpt_models --database <sqlite> --observation-key <key> --run-billable-comparison`. The command replays the stored V2 prompt with the model and reasoning recorded by its legacy V1 counterpart. The export compares legacy versus V2 method at the same model/effort, and compares both models with the same V2 prompt. The second comparison measures the combination of model and reasoning effort. Matched outcomes require compatible point-in-time evidence and leave absent samples unscored.
+
 The KIS `A_TOP5_C_GPT` Schedule uses legacy C 15m/30m and legacy GPT for production. The shadow worker evaluates the same Pattern A Top 5 with C 10m/30m, 60m trend context and two independent GPT horizon judgments. Shadow records carry no execution authority.
 
 ## Schedule and runtime settings
@@ -55,6 +84,8 @@ Official references
 The normal database initializer creates `kis_gpt_shadow_observations` on existing installations. It has a unique observation key consisting of the common run key and symbol. The row stores profile owner, decision timestamp, status and two versioned JSON documents for analysis and outcome. Legacy observation records remain available in their original schema.
 
 Latest authorized results are available from `GET /strategy-profiles/{profile_id}/gpt-shadow` and `GET /users/me/automation-profiles/{profile_id}/gpt-shadow`. Both return `{"shadow_only":true,"items":[...]}`. The result includes legacy C/GPT/final and V2 scores when present. Status values are `pending`, `completed`, `partial`, `timeout`, `failed`, `unavailable`, and `skipped_capacity`. A run skipped before entering the worker is recorded in legacy diagnostics and the export.
+
+Profile responses expose read-only model, reasoning, configuration status, and budget fields under `gpt_analysis_runtime`. Shadow result rows can include `gpt_v1_usage` and `gpt_v2_usage`. The result-level `usage` object includes the KST month, profile-scoped estimated V2 spend and request count, and the application-wide budget limit.
 
 ## Outcomes and external ABC Analyzer
 

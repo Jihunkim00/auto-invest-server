@@ -1264,11 +1264,20 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
   Widget _gptAnalysisSettings() {
     final profile = _selected;
     final exit = profile?.effectiveExit ?? const <String, dynamic>{};
+    final models = profile?.gptAnalysisRuntime ?? const <String, dynamic>{};
+    final budget = models['monthly_budget_usd'];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const _FormSectionHeading(icon: Icons.analytics_outlined, title: 'GPT 분석 설정'),
         const Text('운영 전략 V1 (Legacy) · V2 Shadow Only'),
+        if (models.isNotEmpty) ...[
+          Text('V1 ${models['v1_model'] ?? '—'} · ${models['v1_reasoning_effort'] ?? '—'}'),
+          Text('V2 ${models['v2_model'] ?? '—'} · ${models['v2_reasoning_effort'] ?? '—'}'),
+          if (models['v2_configuration_status'] != 'configured')
+            Text('V2 설정 상태 ${models['v2_configuration_status'] ?? '—'}'),
+          if (budget is num) Text('V2 월 추정 비용 한도 USD ${budget.toStringAsFixed(2)}'),
+        ],
         if (profile != null)
           Text('적용 손절 ${exit['stop_loss_pct'] ?? profile.exit['stop_loss_pct'] ?? 2}%'
               ' · 적용 익절 ${exit['take_profit_pct'] ?? profile.exit['take_profit_pct'] ?? 3}%'),
@@ -1291,9 +1300,12 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
             title: const Text('최근 GPT 섀도 분석'),
             onExpansionChanged: (opened) {
               if (opened) {
-                setState(() => _gptShadowResults = widget.apiClient.fetchAutomationProfileGptShadow(
+                final results = widget.apiClient.fetchAutomationProfileGptShadow(
                   profile.id, userScoped: widget.userScoped,
-                ));
+                );
+                setState(() {
+                  _gptShadowResults = results;
+                });
               }
             },
             children: [
@@ -1305,10 +1317,20 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
                   }
                   if (snapshot.hasError) return const Text('섀도 분석을 불러오지 못했습니다.');
                   final items = snapshot.data?['items'];
-                  if (items is! List || items.isEmpty) return const Text('저장된 섀도 분석이 없습니다.');
-                  return Column(children: [
-                    for (final row in items.whereType<Map>()) _gptResult(row),
-                  ]);
+                  final usage = snapshot.data?['usage'];
+                  final spent = usage is Map ? usage['monthly_estimated_v2_usd'] : null;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (usage is Map)
+                        Text('이 프로필의 월 V2 추정 비용 '
+                            '${spent is num ? 'USD ${spent.toStringAsFixed(4)}' : '집계 데이터 없음'}'),
+                      if (items is List && items.isNotEmpty)
+                        for (final row in items.whereType<Map>()) _gptResult(row)
+                      else
+                        const Text('저장된 섀도 분석이 없습니다.'),
+                    ],
+                  );
                 },
               ),
             ],

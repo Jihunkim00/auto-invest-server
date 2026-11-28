@@ -3,6 +3,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from app.schemas.kis_gpt_shadow import KisGptAnalysisSettings
+from app.config import get_settings
+from app.services.kis_gpt_usage import public_model_configuration
 
 import copy
 import hashlib
@@ -819,6 +821,7 @@ class AutomationProfileService:
             'entry': settings['entry'],
             'monitoring': settings['monitoring'],
             'gpt_analysis': settings['gpt_analysis'],
+            'gpt_analysis_runtime': public_model_configuration(get_settings()),
             'exit': settings['exit'],
             'operation': settings['operation'],
             'max_open_positions': int(settings['max_open_positions']),
