@@ -17,8 +17,10 @@ import json
 import math
 import sqlite3
 import sys
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from statistics import fmean, median
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -194,13 +196,38 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
                 name = "outcome_" + name
             columns.append(column.label(name))
             outcome_names.append(name)
+    include_v2 = "kis_gpt_shadow_observations" in tables
+    include_usage = "kis_gpt_shadow_requests" in tables
+    usage_columns = ("gpt_v1_usage_json", "gpt_v2_usage_json", "gpt_v2_model_comparison_json") if include_usage else ()
+    v2_columns = ("gpt_v2_export_version", "gpt_v2_status", "gpt_v2_analysis_json",
+                  "gpt_v2_outcome_json", "gpt_v2_v1_performance_json") if include_v2 else ()
+    if include_v2:
+        shadow = Table("kis_gpt_shadow_observations", metadata, autoload_with=connection)
+        source = source.outerjoin(shadow, shadow.c.observation_key == observation.c.observation_key)
+        columns.extend((
+            shadow.c.status.label("gpt_v2_status"),
+            shadow.c.analysis_json.label("gpt_v2_analysis_json"),
+            shadow.c.outcome_json.label("gpt_v2_outcome_json"),
+        ))
+    if include_usage:
+        requests = Table("kis_gpt_shadow_requests", metadata, autoload_with=connection)
+        scheduled = requests.alias("gpt_scheduled")
+        comparison = requests.alias("gpt_method_comparison")
+        source = source.outerjoin(scheduled, scheduled.c.request_key == observation.c.observation_key + ":v2")
+        source = source.outerjoin(comparison, comparison.c.request_key == observation.c.observation_key + ":method-v1")
+        columns.extend((
+            scheduled.c.usage_json.label("gpt_v2_usage_json"),
+            comparison.c.usage_json.label("comparison_usage"),
+            comparison.c.comparison_json.label("comparison_result"),
+        ))
     query = select(*columns).select_from(source).order_by(observation.c.observed_at, observation.c.id)
     if args.trigger_source:
         query = query.where(observation.c.trigger_source == args.trigger_source)
     # SQLite ALTER TABLE appends columns; CSV order must not depend on migration history.
     known_columns = (*FRONT_COLUMNS, *DETAIL_COLUMNS)
     extra_columns = sorted(set(observation.c.keys()) - set(known_columns))
-    fieldnames = list(dict.fromkeys((*known_columns, *extra_columns, *sorted(outcome_names))))
+    fieldnames = list(dict.fromkeys((*known_columns, *extra_columns, *sorted(outcome_names), *v2_columns,
+                                    *usage_columns)))
     rows = []
     for record in connection.execute(query).mappings():
         row = dict(record)
@@ -224,8 +251,259 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
             continue
         if args.passed_only and not row["entry_funnel_pass"]:
             continue
+        metadata_payload = _json_object(row.get("intraday_snapshot_metadata_json"))
+        if include_v2:
+            v2_manifest = metadata_payload.get("gpt_shadow") or {}
+            if row.get("gpt_v2_status") is None and v2_manifest:
+                status = v2_manifest.get("status")
+                row["gpt_v2_status"] = status
+                row["gpt_v2_analysis_json"] = json.dumps({
+                    "snapshot_id": v2_manifest.get("run_key"),
+                    "gpt_v2_status": status,
+                    "effective_schedule_snapshot": v2_manifest.get("effective_schedule_snapshot"),
+                }, ensure_ascii=False)
+            if row.get("gpt_v2_status") is not None:
+                analysis = _json_object(row.get("gpt_v2_analysis_json"))
+                row["gpt_v2_export_version"] = "pr144-v2" if analysis.get("prompt_version") in {
+                    "stop-loss-aware-ko-v2", "stop-loss-aware-ko-v2.1",
+                } else "pr144-v1"
+            performance = metadata_payload.get("gpt_shadow_v1_performance")
+            if performance:
+                row["gpt_v2_v1_performance_json"] = json.dumps(performance)
+        if include_usage:
+            if metadata_payload.get("gpt_v1_usage"):
+                row["gpt_v1_usage_json"] = json.dumps(metadata_payload["gpt_v1_usage"], allow_nan=False)
+            if row.get("comparison_usage"):
+                row["gpt_v2_model_comparison_json"] = json.dumps({
+                    "usage": _json_object(row["comparison_usage"]),
+                    "scores": _json_object(row["comparison_result"]) or None,
+                    "snapshot_id": row.get("run_key"),
+                }, ensure_ascii=False, allow_nan=False)
         rows.append({name: _json_value(row.get(name)) for name in fieldnames})
     return fieldnames, rows
+
+
+def _average(rows, key):
+    values = [value for row in rows if (value := _finite(row.get(key))) is not None]
+    return {"n": len(values), "mean": fmean(values) if values else None}
+
+
+def _rate(rows, key, expected):
+    values = [row[key] for row in rows if row.get(key) is not None]
+    return {"n": len(values), "rate": sum(value == expected for value in values) / len(values) if values else None}
+
+
+def _outcome_metrics(rows, period):
+    complete = [item for row in rows if (item := row["outcome"].get(period) or {}).get("status") == "complete"]
+    return {
+        "candidates": len(rows), "complete_paths": len(complete),
+        "stop_survival": _rate(complete, "stop_loss_survived", True),
+        "tp_first": _rate(complete, "first_intrabar_barrier", "tp_first"),
+        "sl_first": _rate(complete, "first_intrabar_barrier", "sl_first"),
+        "sl_first_sensitivity": _rate(complete, "sl_first_sensitivity", "sl_first"),
+        "same_bar_ambiguity": _rate(complete, "first_intrabar_barrier", "ambiguous_same_bar"),
+        "recovery_after_sl": _rate(complete, "recovered_above_entry_after_sl", True),
+        "mfe": _average(complete, "mfe"), "mae": _average(complete, "mae"),
+        "horizon_return": _average(complete, "horizon_return"),
+        "conservative_intrabar_net_expectancy": _average(complete, "conservative_intrabar_net_return"),
+        "monitor_exit_only_net_expectancy": _average(complete, "simulated_monitor_net_return"),
+    }
+
+
+def _latency(values):
+    values = sorted(values)
+    return {"n": len(values), "p50_ms": median(values) if values else None,
+            "p95_ms": values[math.ceil(len(values) * .95) - 1] if values else None}
+
+
+def _usage_stats(records):
+    costs = [value for row in records if (value := _finite(row.get("estimated_cost_usd"))) is not None]
+    latencies = [value for row in records if (value := _finite(row.get("request_latency_ms"))) is not None]
+    successful = [row for row in records if row.get("status") in ("completed", "partial")]
+    return {
+        "records": len(records), "requests": sum(row.get("request_count") or 0 for row in records),
+        "successful_analyses": len(successful),
+        "estimated_cost_usd": round(sum(costs), 9) if costs else None,
+        "estimated_cost_sample_count": len(costs),
+        "average_estimated_cost_per_success": _average(successful, "estimated_cost_usd"),
+        "average_tokens_per_candidate_request": _average(records, "total_tokens"),
+        "request_latency": {**_latency(latencies), "mean_ms": fmean(latencies) if latencies else None},
+        "status_counts": dict(Counter(row.get("status") for row in records)),
+    }
+
+
+def usage_comparisons(rows):
+    entries = []
+    for row in rows:
+        for variant, info in (
+            ("v1", _json_object(row.get("gpt_v1_usage_json"))),
+            ("v2", _json_object(row.get("gpt_v2_usage_json"))),
+            ("v2", _json_object(row.get("gpt_v2_model_comparison_json")).get("usage")),
+        ):
+            if info:
+                entries.append((variant, info))
+
+    def totals(prefix_size):
+        buckets = {}
+        for variant, usage in entries:
+            value = usage.get("requested_at")
+            if value:
+                buckets.setdefault(value[:prefix_size], []).append((variant, usage))
+        return {
+            key: {
+                **{variant: _usage_stats([item for grouping, item in values if grouping == variant])
+                   for variant in ("v1", "v2")},
+                "combined": _usage_stats([item for _, item in values]),
+            }
+            for key, values in sorted(buckets.items())
+        }
+
+    groups = {}
+    for _, usage in entries:
+        key = ":".join(str(usage.get(field) or "unknown") for field in
+                       ("experiment", "model", "reasoning_effort", "prompt_version"))
+        groups.setdefault(key, []).append(usage)
+    return {
+        "schema_version": "pr144-usage-v1",
+        "basis": "estimated_api_cost_from_exported_kis_observations",
+        "daily_kst": totals(10), "monthly_kst": totals(7),
+        "experiment_configuration": {key: _usage_stats(values) for key, values in sorted(groups.items())},
+    }
+
+
+def controlled_prompt_comparisons(entries):
+    score_fields = ("legacy_gpt", "v2_gpt", "comparison_gpt")
+    comparable = [row for row in entries if row["strict"] and all(row[field] is not None for field in score_fields)]
+    results = {}
+    for label, baseline, changed in (
+        ("scoring_method_same_model", "legacy_gpt", "comparison_gpt"),
+        ("model_and_effort_same_v2_prompt", "comparison_gpt", "v2_gpt"),
+    ):
+        samples = []
+        groups = {}
+        for row in comparable:
+            if not row["comparison_usage"] or not row["v1_usage"] or not row["v2_usage"]:
+                continue
+            v1, v2, compare = row["v1_usage"], row["v2_usage"], row["comparison_usage"]
+            if not all(v1.get(key) == compare.get(key) for key in ("model", "reasoning_effort")):
+                continue
+            if not all(v2.get(key) == compare.get(key) for key in ("prompt_version", "scoring_version")):
+                continue
+            samples.append(row)
+            group_key = ":".join(str(value or "unknown") for value in (
+                v1.get("model"), v1.get("reasoning_effort"), v2.get("model"), v2.get("reasoning_effort"),
+            ))
+            groups[group_key] = groups.get(group_key, 0) + 1
+        metric = {
+            "sample_count": len(samples), "total_shadow_candidates": len(entries),
+            "missing_or_ineligible_count": len(entries) - len(samples),
+            "mean_score_change": fmean(row[changed] - row[baseline] for row in samples) if samples else None,
+            "configurations": groups,
+        }
+        for label_key, field in (("baseline", baseline), ("compared", changed)):
+            c_key = "legacy_c" if field == "legacy_gpt" else "experimental_c"
+            values = [row for row in samples if row[c_key] is not None and row[c_key] >= 65
+                      and row[field] >= 60 and round(row[c_key] * .75 + row[field] * .25, 2) >= 65]
+            metric[label_key] = {
+                "score_distribution": dict(Counter(str(int(row[field] // 10) * 10) for row in samples)),
+                "eligible": len(values),
+                "outcomes": {period: _outcome_metrics(values, period) for period in ("short", "long")},
+            }
+        results[label] = metric
+    return results
+
+
+def v2_comparisons(rows, evaluation_from):
+    """Predeclared gates on an explicitly designated chronological holdout."""
+    entries = []
+    run_v1 = {}
+    for row in rows:
+        observed = _observed_date(row)
+        if not observed or observed < evaluation_from:
+            continue
+        timing = _json_object(row.get("gpt_v2_v1_performance_json"))
+        if timing:
+            run_v1[row["run_key"]] = timing
+        analysis = _json_object(row.get("gpt_v2_analysis_json"))
+        comparison = _json_object(row.get("gpt_v2_model_comparison_json"))
+        if not row.get("gpt_v2_status"):
+            continue
+        legacy_c_status = _json_object(row.get("intraday_snapshot_metadata_json")).get("gpt_shadow_legacy_c_status")
+        entries.append({
+            "legacy_c": _finite(row.get("c_reversal_score")) if legacy_c_status in (None, "analyzed") else None,
+            "legacy_gpt": _finite(row.get("a_gpt_buy_score")),
+            "legacy_final": _finite(row.get("a_final_score")),
+            "experimental_c": _finite(analysis.get("c_v2_score")),
+            "v2_gpt": _finite(analysis.get("gpt_buy_score_v2")),
+            "v2_final": _finite(analysis.get("final_score_v2")),
+            "comparison_gpt": _finite((comparison.get("scores") or {}).get("gpt_buy_score_v2")),
+            "v1_usage": _json_object(row.get("gpt_v1_usage_json")),
+            "v2_usage": _json_object(row.get("gpt_v2_usage_json")),
+            "comparison_usage": comparison.get("usage"),
+            "outcome": _json_object(row.get("gpt_v2_outcome_json")),
+            "strict": analysis.get("strict_match_eligible") is True,
+            "state": row["gpt_v2_status"], "run": row["run_key"],
+            "regime": row.get("market_regime_key") or "unknown",
+            "events": {event["event_type"] for event in analysis.get("corporate_events", [])} or {"unknown"},
+            "v2_performance": analysis.get("performance") or {},
+        })
+    variants = {}
+    matched = [row for row in entries if row["strict"] and all(row[key] is not None
+               for key in ("legacy_c", "legacy_gpt", "experimental_c", "v2_gpt"))]
+    for c in ("legacy_c", "experimental_c"):
+        for gpt in ("legacy_gpt", "v2_gpt"):
+            scored = [row for row in entries if row[c] is not None and row[gpt] is not None]
+            eligible = [row for row in scored if row[c] >= 65 and row[gpt] >= 60
+                        and round(row[c] * .75 + row[gpt] * .25, 2) >= 65]
+            matched_eligible = [row for row in eligible if row in matched]
+            variants[f"{c}+{gpt}"] = {
+                "score_coverage": {"present": len(scored), "total": len(entries)},
+                "eligible_candidates": len(eligible), "strict_matched": len(matched),
+                "strict_matched_eligible": len(matched_eligible),
+                "strategy_specific": {period: _outcome_metrics(eligible, period) for period in ("short", "long")},
+                "matched": {period: _outcome_metrics(matched_eligible, period) for period in ("short", "long")},
+            }
+    run_v2 = {}
+    for row in entries:
+        total = _finite(row["v2_performance"].get("total_pipeline_ms"))
+        if total is not None:
+            run_v2[row["run"]] = total
+    groups = {}
+    for key in ("regime", "events"):
+        values = {row["regime"] for row in entries} if key == "regime" else {
+            event for row in entries for event in row["events"]}
+        groups[key] = {}
+        for value in sorted(values):
+            group = [row for row in entries if (row[key] == value if key == "regime" else value in row[key])]
+            groups[key][value] = {period: _outcome_metrics(group, period) for period in ("short", "long")}
+    comparisons = {}
+    for old, new in (("legacy_c", "experimental_c"), ("legacy_gpt", "v2_gpt"), ("legacy_final", "v2_final")):
+        comparable = [row for row in matched if row[old] is not None and row[new] is not None]
+        comparisons[f"{old}_vs_{new}"] = {
+            "n": len(comparable), "strict_matched_total": len(matched),
+            "mean_change": fmean(row[new] - row[old] for row in comparable) if comparable else None,
+        }
+    return {
+        "version": "pr144-v1", "evaluation_from": evaluation_from.isoformat(),
+        "candidate_count": len(entries), "strict_matched_count": len(matched),
+        "status_coverage": dict(Counter(row["state"] for row in entries)),
+        "market_regime_coverage": dict(Counter(row["regime"] for row in entries)),
+        "corporate_event_coverage": dict(Counter(event for row in entries for event in row["events"])),
+        "v1_parallel_decision_latency": _latency([value for row in run_v1.values()
+            if row.get("parallel_execution_enabled") and (value := _finite(row.get("v1_decision_ready_ms"))) is not None]),
+        "v1_only_decision_latency": _latency([value for row in run_v1.values()
+            if row.get("parallel_execution_enabled") is False
+            and (value := _finite(row.get("v1_decision_ready_ms"))) is not None]),
+        "parallel_pipeline_latency": _latency(list(run_v2.values())),
+        "shadow_api_requests": {
+            key: sum(row["v2_performance"].get(key, 0) for row in entries)
+            for key in ("kis_request_count", "openai_request_count", "cache_hit_count", "cache_miss_count")
+        },
+        "variants": variants,
+        "matched_score_comparisons": comparisons,
+        "controlled_prompt_comparisons": controlled_prompt_comparisons(entries),
+        "grouped_outcomes": groups,
+    }
 
 
 def _date_argument(value: str) -> date:
@@ -273,6 +551,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--gpt-min-score", type=_score_argument, default=60)
     parser.add_argument("--final-min-score", type=_score_argument, default=65)
     parser.add_argument("--passed-only", action="store_true")
+    parser.add_argument("--v2-summary", type=Path, help="Optional JSON path for fixed-gate V2 comparisons")
+    parser.add_argument("--usage-summary", type=Path, help="Optional JSON path for daily/monthly KST usage estimates")
+    parser.add_argument("--evaluation-from", type=_date_argument, help="First day of the chronological holdout")
     return parser
 
 
@@ -314,6 +595,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     label = _date_filters(parser, args)
     paths = _output_paths(parser, args, label)
+    if args.v2_summary and args.evaluation_from is None:
+        parser.error("--v2-summary requires --evaluation-from")
+    if args.v2_summary and (args.passed_only or args.official_only):
+        parser.error("--v2-summary requires unfiltered candidate coverage")
+    summary_paths = [path for path in (args.v2_summary, args.usage_summary) if path is not None]
+    if len({path.resolve() for path in [*paths, *summary_paths]}) != len(paths) + len(summary_paths):
+        parser.error("Each summary must use a separate output file")
+    if args.usage_summary and (args.passed_only or args.official_only):
+        parser.error("--usage-summary requires unfiltered candidate coverage")
     try:
         database = _database_path(args.database).expanduser().resolve()
         # An output path must never overwrite the database, WAL, or journal.
@@ -321,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(
             path.resolve() in protected
             or any(path.exists() and source.exists() and path.samefile(source) for source in protected)
-            for path in paths
+            for path in [*paths, *summary_paths]
         ):
             raise ValueError("Output path must not overwrite the database or SQLite sidecar files")
         engine = create_read_only_engine(database)
@@ -342,6 +632,17 @@ def main(argv: list[str] | None = None) -> int:
                 with path.open("w", encoding="utf-8", newline="\n") as handle:
                     json.dump(rows, handle, ensure_ascii=False, indent=2, allow_nan=False)
                     handle.write("\n")
+        if args.v2_summary:
+            args.v2_summary.parent.mkdir(parents=True, exist_ok=True)
+            with args.v2_summary.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(v2_comparisons(rows, args.evaluation_from), handle, ensure_ascii=False,
+                          indent=2, allow_nan=False)
+                handle.write("\n")
+        if args.usage_summary:
+            args.usage_summary.parent.mkdir(parents=True, exist_ok=True)
+            with args.usage_summary.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(usage_comparisons(rows), handle, ensure_ascii=False, indent=2, allow_nan=False)
+                handle.write("\n")
     except (ValueError, OSError, SQLAlchemyError) as exc:
         print(f"Export failed: {exc}", file=sys.stderr)
         return 1

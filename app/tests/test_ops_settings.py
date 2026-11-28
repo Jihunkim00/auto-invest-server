@@ -448,7 +448,9 @@ def test_full_live_test_mode_sets_buy_and_sell_after_confirmation(
     assert body["warning_level"] == "dangerous_mixed"
 
 
-def test_preset_persists_custom_profile_execution_authority(client, db_session):
+def test_preset_persists_custom_profile_execution_authority(monkeypatch, client, db_session):
+    monkeypatch.setattr("app.services.runtime_setting_service.get_settings", _settings)
+
     response = client.post(
         "/ops/settings/apply-preset",
         json={"preset": "full_live_test_mode", "confirm_dangerous": True},

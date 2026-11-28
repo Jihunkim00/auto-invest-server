@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     openai_model: str = "gpt-6-luna"
     openai_reasoning_effort: str = "xhigh"
+    openai_v2_model: str = "gpt-6.2-sol"
+    openai_v2_reasoning_effort: str = "medium"
+    openai_v2_monthly_budget_usd: float | None = None
+    openai_analysis_pricing_path: str = "config/openai_analysis_pricing.json"
     agent_chat_model: str = "gpt-5.6-luna"
     agent_chat_reasoning_effort: str = "low"
     agent_chat_temperature: float | None = None
@@ -97,6 +101,14 @@ class Settings(BaseSettings):
     kis_read_only_rate_limit_retry_seconds: float = 1.2
     kis_account_state_cache_ttl_seconds: float = 2.0
     kis_daily_bars_cache_ttl_seconds: float = 86400.0
+    kis_gpt_shadow_workers: int = 2
+    kis_gpt_shadow_queue_size: int = 2
+    kis_gpt_shadow_deadline_seconds: float = 60.0
+    kis_gpt_shadow_openai_concurrency: int = 1
+    kis_gpt_shadow_kis_concurrency: int = 1
+    kis_gpt_shadow_calendar_ttl_seconds: int = 21600
+    kis_gpt_shadow_master_dir: str | None = None
+    kis_gpt_shadow_cost_bps: float = 0.0
     kis_account_state_max_stale_seconds: float = 5.0
     # Read-only account reads may retry three times: 5 seconds, then 15
     # seconds. Order submission paths never use this retry policy.
@@ -134,6 +146,7 @@ class Settings(BaseSettings):
             "market_profiles_config_path": "market_profiles.yaml",
             "market_sessions_config_path": "market_sessions.yaml",
             "market_holidays_config_path": "market_holidays.yaml",
+            "openai_analysis_pricing_path": "openai_analysis_pricing.json",
         }
         for field_name, filename in config_paths.items():
             default_value = _config_path(DEFAULT_CONFIG_DIR, filename)

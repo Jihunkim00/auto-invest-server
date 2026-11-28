@@ -99,7 +99,8 @@ class FillingUserClient(FakeKisClient):
         order_id = f'FAKE-USER-{self.user_id}-1'
         self.executions[order_id] = {'ODNO': order_id, 'PDNO': symbol, 'ord_qty': qty,
             'tot_ccld_qty': qty, 'rmn_qty': 0, 'avg_prvs': 10442.02, 'status': 'filled'}
-        return SimpleNamespace(id=order_id, status='submitted', filled_qty=0, filled_avg_price=None)
+        return SimpleNamespace(id=order_id, status='submitted', submitted_at=self.clock.now(),
+                               filled_qty=0, filled_avg_price=None)
 
     def inquire_daily_order_executions(self, *, order_no, start_date, end_date):
         return {'orders': [self.executions[order_no]]}
