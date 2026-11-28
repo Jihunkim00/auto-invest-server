@@ -1,0 +1,28 @@
+{
+  "replay_date_kst": "2026-10-28",
+  "admin_profile_id": 5,
+  "admin_capital": {
+    "sizing_mode": "fixed_budget",
+    "fixed_budget": 290000,
+    "initial_budget_krw": 290000,
+    "max_order_notional_krw": 290000
+  },
+  "unresolved_buy": {
+    "id": 13,
+    "owner_user_id": 2,
+    "created_at": "2026-10-13 03:32:12",
+    "submitted_at": "2026-10-13 03:32:13.089307",
+    "requested_qty": 5,
+    "internal_status": "UNKNOWN_STALE",
+    "broker_status": "submitted",
+    "broker_order_status": "not_found_in_inquiry",
+    "filled_qty": 0,
+    "remaining_qty": 5,
+    "last_synced_at": "2026-10-19 08:12:16.420711",
+    "updated_at": "2026-10-19 08:12:17",
+    "sync_error": "kis_order_not_found_in_inquiry",
+    "last_sync_payload": {
+      "inquiry": { "count": 0, "orders": [] }
+    }
+  }
+}

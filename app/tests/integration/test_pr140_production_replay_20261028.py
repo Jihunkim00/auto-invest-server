@@ -3,10 +3,12 @@
 Absent production evidence is NOT REPRODUCIBLE, never silently synthetic.
 See support/production_replay_oct28.py for the raw-OHLCV limitation.
 """
+import copy
 import json
 import logging
 import os
 from pathlib import Path
+import sqlite3
 import threading
 from datetime import UTC
 
@@ -15,7 +17,7 @@ import pytest
 from app.db.models import AutomationProfileBuyReservation, AutomationSchedulerSlot, OrderLog, WatchlistSnapshotRun, WatchlistSnapshotItem
 from app.services.kis_daily_entry_accounting import daily_entry_counts
 from app.services.scheduler_task_supervisor import check_scheduler_buy_allowed
-from app.tests.support.production_replay_oct28 import Evidence, Replay, ROOT, at, parsed
+from app.tests.support.production_replay_oct28 import Evidence, Replay, ROOT, at, backup, parsed, readonly
 
 
 @pytest.fixture(scope='module')
@@ -71,6 +73,37 @@ def replay(evidence, tmp_path, monkeypatch, request):
         'raw_ohlcv_recalculation': 'NOT REPRODUCIBLE: source bars were not persisted',
         'historical_C': 'persisted C results replayed; C/GPT/Final gates use production code'}
     (target / f'{request.node.name}.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def test_rewind_restores_recorded_state_without_changing_a_later_source(evidence, tmp_path):
+    source = tmp_path / 'later-source.db'
+    backup(evidence.seed, source)
+    with sqlite3.connect(source) as db:
+        profile = parsed(db.execute('SELECT settings_json FROM strategy_profiles WHERE id=5').fetchone()[0])
+        profile['capital'].update(fixed_budget=180000, initial_budget_krw=180000, max_order_notional_krw=180000)
+        db.execute('UPDATE strategy_profiles SET settings_json=? WHERE id=5', (json.dumps(profile),))
+        db.execute(
+            "UPDATE orders SET internal_status='FILLED', filled_qty=5, remaining_qty=0, "
+            "last_sync_payload=? WHERE id=13",
+            (json.dumps({'inquiry': {'orders': [{'status': 'filled'}]}}),),
+        )
+
+    replay_source = copy.copy(evidence)
+    replay_source.seed = source
+    target = tmp_path / 'as-of-replay.db'
+    replay_source.rewind(target)
+    with readonly(target) as db:
+        profile = parsed(db.execute('SELECT settings_json FROM strategy_profiles WHERE id=5').fetchone()[0])
+        assert profile['capital']['max_order_notional_krw'] == 290000
+        order = db.execute(
+            'SELECT internal_status, filled_qty, remaining_qty, last_sync_payload FROM orders WHERE id=13'
+        ).fetchone()
+        assert tuple(order)[:3] == ('UNKNOWN_STALE', 0, 5)
+        assert parsed(order['last_sync_payload'])['inquiry']['orders'] == []
+    with readonly(source) as db:
+        profile = parsed(db.execute('SELECT settings_json FROM strategy_profiles WHERE id=5').fetchone()[0])
+        assert profile['capital']['max_order_notional_krw'] == 180000
+        assert db.execute('SELECT internal_status FROM orders WHERE id=13').fetchone()[0] == 'FILLED'
 
 
 def test_a_recorded_admin_buy_finishes_at_1123_and_fills_once(replay):

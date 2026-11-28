@@ -42,6 +42,8 @@ from app.services.user_trading_execution_service import UserTradingExecutionServ
 KST = ZoneInfo('Asia/Seoul')
 DAY = '2026-10-28'
 ROOT = Path(__file__).resolve().parents[3]
+# Allowlisted point-in-time fields from run 261 and the older replay backup.
+REPLAY_STATE = ROOT / 'app' / 'tests' / 'fixtures' / 'pr140_oct28_replay_state.json'
 MAJOR = ('users', 'user_trading_settings', 'runtime_settings', 'strategy_profiles',
          'orders', 'signals', 'trade_run_logs', 'automation_profile_buy_reservations',
          'automation_scheduler_slots', 'watchlist_snapshot_runs', 'watchlist_snapshot_items',
@@ -90,6 +92,8 @@ class Evidence:
         self.source = Path(source).resolve()
         self.before = fingerprint(self.source)
         self.seed = Path(directory) / 'production-backup.db'
+        self.recorded_state = json.loads(REPLAY_STATE.read_text(encoding='utf-8'))
+        assert self.recorded_state['replay_date_kst'] == DAY
         backup(self.source, self.seed)
         with readonly(self.seed) as db:
             # Mutable profile settings may have changed since October 28.
@@ -119,7 +123,13 @@ class Evidence:
                     if isinstance(gate.get('actual_value'), dict)]
         account = next(value for value in accounts if value.get('cash') is not None)
         self.user_cash, self.user_equity = float(account['cash']), float(account['equity'])
-        assert self.runs[261]['final_buy_score'] == 67.07
+        opening_run = self.runs[261]
+        assert opening_run['final_buy_score'] == 67.07
+        assert opening_run['profile_id'] == self.recorded_state['admin_profile_id']
+        capital = self.recorded_state['admin_capital']
+        assert opening_run['sizing_mode'] == capital['sizing_mode']
+        assert opening_run['fixed_budget_krw'] == capital['fixed_budget']
+        assert opening_run['configured_max_order_notional_krw'] == capital['max_order_notional_krw']
         assert self.runs[265]['final_buy_score'] == 72.62
         assert len(self.raw[229]) == 200
 
@@ -141,10 +151,11 @@ class Evidence:
                 assert raw is not None, 'Recorded slot profile is unavailable'
                 settings = parsed(raw[0])
                 settings['entry']['analysis_times'] = sorted(slots)
-                # Only the disposable copy changes. Risk, sizing, session,
-                # cutoff, TP/SL and authority settings remain as recorded.
+                if profile_id == self.recorded_state['admin_profile_id']:
+                    settings['capital'].update(self.recorded_state['admin_capital'])
                 db.execute('UPDATE strategy_profiles SET settings_json=? WHERE id=?',
                     (json.dumps(settings, ensure_ascii=False), profile_id))
+            self._restore_recorded_unresolved_buy(db)
             # Only the independent backup is edited. Retain pre-slot history
             # for real compound capital, loss and risk calculations.
             for table, column in (
@@ -177,6 +188,25 @@ class Evidence:
             db.execute('DELETE FROM auth_sessions')
             db.execute('UPDATE users SET password_hash=NULL,setup_code_hash=NULL')
             db.execute("UPDATE user_broker_credentials SET encrypted_payload='REPLAY-REDACTED'")
+
+    def _restore_recorded_unresolved_buy(self, db):
+        # The order existed before the replay cutoff, but its mutable state can
+        # reflect a later reconciliation. Restore only this recorded buy in the
+        # copy and discard the later broker evidence from its inquiry payload.
+        state = self.recorded_state['unresolved_buy']
+        restored = db.execute(
+            """UPDATE orders SET internal_status=:internal_status, broker_status=:broker_status,
+                   broker_order_status=:broker_order_status, filled_qty=:filled_qty,
+                   remaining_qty=:remaining_qty, avg_fill_price=NULL, filled_avg_price=NULL,
+                   filled_at=NULL, canceled_at=NULL, last_synced_at=:last_synced_at,
+                   updated_at=:updated_at, sync_error=:sync_error, error_message=:sync_error,
+                   last_sync_payload=:last_sync_payload
+               WHERE id=:id AND owner_user_id=:owner_user_id AND broker='kis' AND market='KR'
+                   AND side='buy' AND created_at=:created_at AND submitted_at=:submitted_at
+                   AND requested_qty=:requested_qty""",
+            {**state, 'last_sync_payload': json.dumps(state['last_sync_payload'])},
+        )
+        assert restored.rowcount == 1, 'Recorded pre-slot KIS buy is missing or its identity changed'
 
 
 class Clock:
