@@ -5,12 +5,17 @@ import math
 import re
 import time
 import threading
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
 
 from app.brokers.base import BrokerNotEnabledError, KisApiError
+from app.brokers.kis_balance_coordination import (
+    invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
+    share_display_balance,
+)
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.config import get_settings
 from app.services.kis_payload_sanitizer import (
@@ -991,23 +996,58 @@ class KisClient:
         }
 
     def _request_balance(self) -> dict:
-        return self.request_get(
-            KIS_BALANCE_PATH,
-            tr_id=self._balance_tr_id(),
-            params={
-                "CANO": self.settings.kis_account_no,
-                "ACNT_PRDT_CD": self.settings.kis_account_product_code,
-                "AFHR_FLPR_YN": "N",
-                "OFL_YN": "",
-                "INQR_DVSN": "02",
-                "UNPR_DVSN": "01",
-                "FUND_STTL_ICLD_YN": "N",
-                "FNCG_AMT_AUTO_RDPT_YN": "N",
-                "PRCS_DVSN": "00",
-                "CTX_AREA_FK100": "",
-                "CTX_AREA_NK100": "",
-            },
-        )
+        from app.services.kis_order_account_scope import kis_client_cache_scope
+
+        scope = kis_client_cache_scope(self)
+        auth_settings = getattr(self.auth_manager, "settings", None)
+        if any(getattr(auth_settings, field, None) != getattr(self.settings, field, None) for field in (
+            "kis_env", "kis_base_url", "kis_app_key", "kis_app_secret", "kis_account_no", "kis_account_product_code",
+        )):
+            scope = None
+        return share_display_balance(scope, (KIS_BALANCE_PATH, self._balance_tr_id()), self._read_balance_pages)
+
+    def _read_balance_pages(self) -> dict:
+        params = {
+            "CANO": self.settings.kis_account_no,
+            "ACNT_PRDT_CD": self.settings.kis_account_product_code,
+            "AFHR_FLPR_YN": "N",
+            "OFL_YN": "",
+            "INQR_DVSN": "02",
+            "UNPR_DVSN": "01",
+            "FUND_STTL_ICLD_YN": "N",
+            "FNCG_AMT_AUTO_RDPT_YN": "N",
+            "PRCS_DVSN": "00",
+            "CTX_AREA_FK100": "",
+            "CTX_AREA_NK100": "",
+        }
+        tr_id = self._balance_tr_id()
+        first = self.request_get(KIS_BALANCE_PATH, tr_id=tr_id, params=params)
+        page = first
+        seen = set()
+        positions = []
+        for _ in range(20):
+            flag = page.get("_kis_balance_continuation", "")
+            rows = page.get("output1")
+            if flag not in {"", "D", "E", "M", "F"}:
+                break
+            if not seen and flag in {"", "D", "E"}:
+                return first
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                break
+            positions.extend(rows)
+            if flag in {"", "D", "E"}:
+                return {**first, "output1": positions}
+            cursor = tuple(str(page.get(key) or "").strip() for key in ("ctx_area_fk100", "ctx_area_nk100"))
+            if not all(cursor) or cursor in seen or len(seen) == 19:
+                break
+            seen.add(cursor)
+            page = self._request_with_token_retry(
+                method="GET", path=KIS_BALANCE_PATH, tr_id=tr_id, continuation="N",
+                params={**params, "CTX_AREA_FK100": cursor[0], "CTX_AREA_NK100": cursor[1]},
+            )
+        raise KisApiError("KIS balance continuation incomplete", details={
+            "error_type": "incomplete_snapshot", "tr_id": tr_id, "path": KIS_BALANCE_PATH,
+        })
 
     def _request(
         self,
@@ -1034,13 +1074,21 @@ class KisClient:
         tr_id: str,
         payload: dict | None = None,
     ) -> dict:
-        return self._request_with_token_retry(
-            method="POST",
-            path=path,
-            tr_id=tr_id,
-            payload=payload,
-            request_kind="order",
-        )
+        from app.services.kis_order_account_scope import kis_client_cache_scope
+
+        scope = kis_client_cache_scope(self)
+        cache = getattr(self, "_account_state_cache", None)
+        invalidate_display_balance(scope)
+        if cache is not None:
+            cache.clear()
+        try:
+            return self._request_with_token_retry(
+                method="POST", path=path, tr_id=tr_id, payload=payload, request_kind="order",
+            )
+        finally:
+            invalidate_display_balance(scope)
+            if cache is not None:
+                cache.clear()
 
     def _request_with_token_retry(
         self,
@@ -1051,6 +1099,7 @@ class KisClient:
         params: dict | None = None,
         payload: dict | None = None,
         request_kind: str = "read_only",
+        continuation: str = "",
     ) -> dict:
         url = f"{str(self.settings.kis_base_url).rstrip('/')}{path}"
         context = self._request_diagnostics(
@@ -1061,28 +1110,59 @@ class KisClient:
             payload=payload,
             request_kind=request_kind,
         )
+        balance = method == "GET" and path == KIS_BALANCE_PATH
+        if balance:
+            from app.services.kis_order_account_scope import kis_client_cache_scope
+            scope = kis_client_cache_scope(self)
 
         def send_request(access_token: str | None = None) -> tuple[dict, int]:
             from app.services.scheduler_task_supervisor import check_scheduler_task_active
+            rate_wait = 0.0
             if request_kind == 'read_only':
                 check_scheduler_task_active()
-                from app.services.watchlist_snapshot_policy import check_snapshot_read
-                check_snapshot_read()
             headers = self.build_headers(
                 tr_id=tr_id,
                 include_auth=True,
                 access_token=access_token,
             )
+            if request_kind == 'read_only':
+                # Apply the client's existing spacing to every outbound attempt.
+                started_wait = time.monotonic()
+                self._space_read_only_request()
+                rate_wait = time.monotonic() - started_wait
+            if continuation:
+                headers["tr_cont"] = continuation
+            telemetry = {}
             try:
                 from app.services.kis_gpt_shadow_market_data import production_kis_request
                 with production_kis_request():
+                    if request_kind == 'read_only':
+                        from app.services.watchlist_snapshot_policy import check_snapshot_read
+                        check_scheduler_task_active()
+                        check_snapshot_read(kind="pagination" if continuation else
+                                            "token_retry" if access_token is not None else "read")
                     if method == "GET":
-                        response = requests.get(
-                            url,
-                            params=params or {},
-                            headers=headers,
-                            timeout=10,
-                        )
+                        with (observe_balance_request(
+                            scope, rate_wait_seconds=rate_wait,
+                            token_retry_index=int(access_token is not None),
+                        ) if balance else nullcontext({})) as telemetry:
+                            try:
+                                response = requests.get(url, params=params or {}, headers=headers, timeout=10)
+                            except requests.RequestException as exc:
+                                telemetry["error_type"] = type(exc).__name__
+                                raise
+                            if balance:
+                                telemetry["http_status"] = response.status_code
+                                try:
+                                    data = response.json()
+                                except ValueError:
+                                    data = None
+                                telemetry.update(safe_balance_response_fields(data, sensitive=[
+                                    *_known_sensitive_values(self.settings), headers.get("authorization"),
+                                    str(headers.get("authorization") or "").removeprefix("Bearer "),
+                                ]))
+                        if balance:
+                            context.update(telemetry)
                     elif method == "POST":
                         response = requests.post(
                             url,
@@ -1093,7 +1173,7 @@ class KisClient:
                     else:
                         raise ValueError(f"Unsupported KIS request method: {method}")
             except requests.RequestException as exc:
-                details = {**context, "error_type": type(exc).__name__}
+                details = {**context, **telemetry, "error_type": type(exc).__name__}
                 raise KisApiError(
                     _format_kis_api_error(
                         "KIS read-only request failed" if request_kind == "read_only" else "KIS order request failed",
@@ -1121,9 +1201,10 @@ class KisClient:
                     details = {
                         **context,
                         "http_status": response.status_code,
-                        "response_text": response.text,
                         "error_type": "invalid_json_on_error",
                     }
+                    if not balance:
+                        details["response_text"] = response.text
                     raise KisApiError(
                         _format_kis_api_error(
                             "KIS read-only HTTP failure" if request_kind == "read_only" else "KIS order HTTP failure",
@@ -1147,9 +1228,10 @@ class KisClient:
                     details = {
                         **context,
                         "http_status": response.status_code,
-                        "response_text": json.dumps(data),
                         "error_type": "unexpected_shape_on_error",
                     }
+                    if not balance:
+                        details["response_text"] = json.dumps(data)
                     raise KisApiError(
                         _format_kis_api_error(
                             "KIS read-only HTTP failure" if request_kind == "read_only" else "KIS order HTTP failure",
@@ -1158,19 +1240,11 @@ class KisClient:
                         details=details,
                     )
 
+            if balance:
+                flag = (getattr(response, "headers", None) or {}).get("tr_cont")
+                if flag is not None:
+                    data = {**data, "_kis_balance_continuation": str(flag).strip().upper()}
             return data, response.status_code
-
-        # Enforce a simple read-only spacing to avoid short bursts before sending
-        if request_kind == "read_only":
-            min_interval = float(getattr(self.settings, "kis_read_only_min_interval_seconds", 1.0) or 1.0)
-            with self._read_only_lock:
-                now = time.monotonic()
-                elapsed = now - float(self._last_read_only_request_time or 0.0)
-                if elapsed < min_interval:
-                    to_sleep = float(min_interval - elapsed)
-                    time.sleep(to_sleep)
-                # record timestamp of this request
-                self._last_read_only_request_time = time.monotonic()
 
         response_data, status = send_request()
         if self._is_token_expired_response(response_data):
@@ -1185,8 +1259,9 @@ class KisClient:
             details = {
                 **context,
                 "http_status": status,
-                "response_text": json.dumps(response_data),
             }
+            if not balance:
+                details["response_text"] = json.dumps(response_data)
             raise KisApiError(
                 _format_kis_api_error(
                     "KIS read-only HTTP failure" if request_kind == "read_only" else "KIS order HTTP failure",
@@ -1200,8 +1275,8 @@ class KisClient:
             details = {
                 **context,
                 "rt_cd": response_data.get("rt_cd"),
-                "msg_cd": response_data.get("msg_cd"),
-                "msg1": response_data.get("msg1"),
+                "msg_cd": context.get("msg_cd") if balance else response_data.get("msg_cd"),
+                "msg1": context.get("msg1") if balance else response_data.get("msg1"),
             }
             # Detect KIS per-second rate limit (EGW00201) and map to structured reason
             msg_cd = str(response_data.get("msg_cd") or "").strip()
@@ -1233,6 +1308,14 @@ class KisClient:
 
         return response_data
 
+    def _space_read_only_request(self):
+        min_interval = float(getattr(self.settings, "kis_read_only_min_interval_seconds", 1.0) or 1.0)
+        with self._read_only_lock:
+            delay = min_interval - (time.monotonic() - self._last_read_only_request_time)
+            if delay > 0:
+                time.sleep(delay)
+            self._last_read_only_request_time = time.monotonic()
+
     def _refresh_and_retry_after_token_expired(
         self,
         *,
@@ -1244,12 +1327,14 @@ class KisClient:
     ) -> tuple[dict, int]:
         allowed, diagnostics = self._token_refresh_guard_diagnostics()
         guard_bypassed = not allowed and request_kind == "read_only"
+        balance = context.get("path") == KIS_BALANCE_PATH
+        initial_fields = (safe_balance_response_fields(context) if balance else response_data)
         base_details = {
             **context,
             "http_status": status,
-            "rt_cd": response_data.get("rt_cd"),
-            "msg_cd": response_data.get("msg_cd"),
-            "msg1": response_data.get("msg1"),
+            "rt_cd": initial_fields.get("rt_cd"),
+            "msg_cd": initial_fields.get("msg_cd"),
+            "msg1": initial_fields.get("msg1"),
             "token_expired": True,
             **diagnostics,
             "refresh_guard_bypassed_for_token_expired": guard_bypassed,
@@ -1321,12 +1406,13 @@ class KisClient:
             details = self._sanitize_diagnostics(
                 {
                     **base_details,
+                    **(context if balance else {}),
                     "http_status": retry_status,
-                    "rt_cd": retry_data.get("rt_cd", response_data.get("rt_cd")),
-                    "msg_cd": retry_data.get("msg_cd", response_data.get("msg_cd")),
-                    "msg1": retry_data.get("msg1", response_data.get("msg1")),
-                    "original_msg_cd": response_data.get("msg_cd"),
-                    "original_msg1": response_data.get("msg1"),
+                    "rt_cd": (context if balance else retry_data).get("rt_cd", initial_fields.get("rt_cd")),
+                    "msg_cd": (context if balance else retry_data).get("msg_cd", initial_fields.get("msg_cd")),
+                    "msg1": (context if balance else retry_data).get("msg1", initial_fields.get("msg1")),
+                    "original_msg_cd": initial_fields.get("msg_cd"),
+                    "original_msg1": initial_fields.get("msg1"),
                     "refresh_attempted": True,
                     "retry_failed": True,
                 }

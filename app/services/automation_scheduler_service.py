@@ -15,11 +15,11 @@ import time
 import uuid
 from app.services.automation_run_diagnostics import observe_gate
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import update
+from sqlalchemy import insert, literal, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.services.market_regime_trading_context import (
@@ -29,6 +29,7 @@ from app.services.market_regime_trading_context import (
 )
 from app.services.market_regime_trading_policy import market_regime_diagnostics
 from app.brokers.base import KisApiError
+from app.brokers.kis_balance_coordination import balance_order_revision, balance_request_source
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_broker import KisBroker
 from app.brokers.kis_client import KisClient
@@ -165,6 +166,8 @@ class AutomationSchedulerService(SchedulerService):
         self._position_exit_monitor_due_at: datetime | None = None
         self._position_exit_positions_lock = threading.Lock()
         self._position_exit_positions_cache: dict[str, tuple[datetime, list[dict[str, Any]]]] = {}
+        self._position_exit_snapshot_revisions: dict[str, int] = {}
+        self._position_exit_read_status: dict[str, tuple[datetime | None, bool]] = {}
         self._position_exit_scope_locks: dict[str, Any] = {}
         self._last_position_exit_monitor_run_at: datetime | None = None
         self._last_position_exit_monitor_result: str | None = None
@@ -358,6 +361,7 @@ class AutomationSchedulerService(SchedulerService):
             status['scheduler_last_error'] = f'{stage}:{type(exc).__name__}'
             if status.get('scheduler_health_status') == 'healthy':
                 status['scheduler_health_status'] = 'degraded'
+                status['scheduler_health_reason'] = 'runtime_status_read_failed'
             return default
 
     def _profile_buy_scheduler_service(self, db, *, kis_client=None):
@@ -380,6 +384,33 @@ class AutomationSchedulerService(SchedulerService):
         now_utc = self._as_kst(now).astimezone(UTC)
         db = SessionLocal()
         try:
+            client = KisClient(get_settings())
+            scope = kis_client_cache_scope(client)
+            with self._position_exit_positions_lock:
+                last_read, unavailable = self._position_exit_read_status.get(scope, (None, False))
+            schedule = self.automation_profiles.selected_profile_schedule(db, now=now)
+            profile = (schedule or {}).get("profile") or {}
+            scoped = db.query(PositionExitRetryJob).filter_by(
+                owner_user_id=_safe_int(profile.get("owner_user_id")), profile_id=_safe_int(profile.get("id")),
+                profile_key=str((schedule or {}).get("profile_key") or profile.get("profile_key") or ""),
+                provider="kis", market="KR",
+            )
+            scoped_job = scoped.order_by(PositionExitRetryJob.updated_at.desc(), PositionExitRetryJob.id.desc()).first()
+            active_job = scoped.filter(PositionExitRetryJob.status.in_(POSITION_EXIT_JOB_ACTIVE_STATUSES)).first()
+            if not MarketSessionService().is_market_open("KR", now):
+                monitor_status = "outside_regular_hours"
+            elif active_job is not None:
+                monitor_status = "retrying"
+            elif scoped_job is not None and scoped_job.status == "exhausted":
+                monitor_status = ("recovered" if last_read and
+                                  last_read > self._retry_datetime_to_kst(scoped_job.updated_at) and not unavailable
+                                  else "retry_exhausted")
+            elif unavailable or not last_read:
+                monitor_status = "positions_unavailable"
+            elif scoped_job is not None and scoped_job.status in {"resolved_hold", "resolved_submitted"}:
+                monitor_status = "recovered"
+            else:
+                monitor_status = "healthy"
             active = (
                 db.query(PositionExitRetryJob)
                 .filter(PositionExitRetryJob.status.in_(sorted(POSITION_EXIT_JOB_ACTIVE_STATUSES)))
@@ -422,6 +453,11 @@ class AutomationSchedulerService(SchedulerService):
                     "retry_succeeded": diagnostics.get("retry_succeeded"),
                 }
             return {
+                "position_monitoring_status": monitor_status,
+                "last_successful_account_read_at": last_read.isoformat() if last_read else None,
+                "last_verified_account_snapshot_age_seconds": (
+                    max(0, (now_utc - last_read).total_seconds()) if last_read else None
+                ),
                 "retry_delay_seconds": POSITION_EXIT_RETRY_DELAY_SECONDS,
                 "max_retries": POSITION_EXIT_MAX_RETRIES,
                 "attempt_semantics": "original_plus_max_retries",
@@ -532,7 +568,7 @@ class AutomationSchedulerService(SchedulerService):
     def _run_user_account_slot(self, user_id, provider, slot, now):
         # Candidate/analysis services hold mutable per-run diagnostics, so each
         # account gets an independent service and an independent DB session.
-        with SessionLocal() as db:
+        with SessionLocal() as db, balance_request_source("user_scheduler"):
             service = UserAutoTradingSchedulerService(automation_profiles=self.automation_profiles)
             return service.run_provider_once(db, provider=provider, scheduler_slot=slot,
                                              now=now, owner_user_id=user_id)
@@ -578,19 +614,20 @@ class AutomationSchedulerService(SchedulerService):
         tick_age = None if self._last_tick_at is None else max(0, (current - self._last_tick_at).total_seconds())
         expired = [task for task in tasks if task['expired']]
         if not self.is_running():
-            health = 'stopped'
+            health, reason = 'stopped', 'thread_stopped'
         elif heartbeat_age is None or heartbeat_age >= 90 or (tick_age is None and heartbeat_age >= 30):
-            health = 'stalled'
+            health, reason = 'stalled', 'heartbeat_or_first_tick_overdue'
         elif any(task['critical'] for task in expired) or (tick_age is not None and tick_age >= 90):
-            health = 'stalled'
+            health, reason = 'stalled', 'critical_task_or_tick_overdue'
         elif expired or self._task_supervisor.errors or self._iteration_failed:
-            health = 'degraded'
+            health, reason = 'degraded', 'task_or_dispatch_failure'
         elif self._last_tick_at is None:
-            health = 'degraded'
+            health, reason = 'degraded', 'awaiting_first_completed_tick'
         else:
-            health = 'healthy'
+            health, reason = 'healthy', None
         stage = max(tasks, key=lambda task: task['duration_ms']) if tasks else None
         return {'scheduler_health_status': health,
+                'scheduler_health_reason': reason,
                 'scheduler_heartbeat_age_seconds': heartbeat_age,
                 'scheduler_tick_age_seconds': tick_age,
                 'scheduler_last_error': self._last_scheduler_error or self._task_supervisor.last_error,
@@ -2136,9 +2173,17 @@ class AutomationSchedulerService(SchedulerService):
                     from app.services.kis_gpt_shadow_service import shadow_worker
                     worker = shadow_worker()
                     if worker is not None:
-                        analysis_date = (context or {}).get("analysis_date")
+                        analysis_date = (context or {}).get("analysis_date", (context or {}).get("analysis_at"))
+                        if isinstance(analysis_date, datetime):
+                            analysis_date = self._as_kst(analysis_date).date()
+                        elif isinstance(analysis_date, str):
+                            try:
+                                parsed_date = date.fromisoformat(analysis_date)
+                                analysis_date = parsed_date if parsed_date.isoformat() == analysis_date else None
+                            except ValueError:
+                                analysis_date = None
                         if not isinstance(analysis_date, date):
-                            analysis_date = now_kst.date()
+                            analysis_date = self._as_kst(now_kst).date()
                         worker.prefetch_dividends(
                             [item["symbol"] for item in profile_watchlist.get("items", []) if item.get("symbol")],
                             analysis_date, db.get_bind(),
@@ -2595,6 +2640,7 @@ class AutomationSchedulerService(SchedulerService):
         # A slow account read must not hold a lock for unrelated accounts.
         with scope_lock:
             cached_at, cached = self._position_exit_positions_cache.get(scope, (None, None))
+            revision = balance_order_revision(scope)
             age = (now_utc - cached_at) if cached_at is not None else None
             cache_fresh = (
                 age is not None
@@ -2606,13 +2652,26 @@ class AutomationSchedulerService(SchedulerService):
                 and (age is None or age < timedelta(0)
                      or age.total_seconds() > POSITION_EXIT_FRESH_READ_SECONDS)
             )
-            if cached is not None and cache_fresh and not force_read_fresh:
+            if (cached is not None and cache_fresh and not force_read_fresh
+                    and self._position_exit_snapshot_revisions.get(scope, 0) == revision):
                 return [dict(item) for item in cached]
-            result = kis_client.list_positions()
-            if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
-                raise ValueError("kis_position_snapshot_invalid")
+            try:
+                with balance_request_source("held_position_monitor"):
+                    result = kis_client.list_positions()
+                if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+                    raise ValueError("kis_position_snapshot_invalid")
+                _position_exit_held_position_count(result)
+            except Exception:
+                self._position_exit_positions_cache.pop(scope, None)
+                with self._position_exit_positions_lock:
+                    last_read, _ = self._position_exit_read_status.get(scope, (None, False))
+                    self._position_exit_read_status[scope] = (last_read, True)
+                raise
             snapshot = [dict(item) for item in result]
             self._position_exit_positions_cache[scope] = (now_utc, snapshot)
+            self._position_exit_snapshot_revisions[scope] = revision
+            with self._position_exit_positions_lock:
+                self._position_exit_read_status[scope] = (now_utc, False)
             return [dict(item) for item in snapshot]
 
     def _route_position_exit_monitor_sells(
@@ -2779,7 +2838,8 @@ class AutomationSchedulerService(SchedulerService):
             # execution core still performs its separate fresh JIT checks.
             cached = (self._fresh_position_exit_snapshot(client, now=self.retry_now_provider())
                       if not callable(loader) else None)
-            positions = cached if cached is not None else loader(db) if callable(loader) else client.list_positions()
+            with balance_request_source("admin_entry_positions"):
+                positions = cached if cached is not None else loader(db) if callable(loader) else client.list_positions()
         finally:
             self._entry_position_snapshot_duration_ms = max(0.0, (time.monotonic() - started) * 1000)
         if not isinstance(positions, list) or any(not isinstance(item, dict) for item in positions):
@@ -2798,7 +2858,8 @@ class AutomationSchedulerService(SchedulerService):
         try:
             cached_at, cached = self._position_exit_positions_cache.get(scope, (None, None))
             age = (self._as_kst(now).astimezone(UTC) - cached_at).total_seconds() if cached_at else None
-            if cached is not None and age is not None and 0 <= age <= POSITION_EXIT_FRESH_READ_SECONDS:
+            if (cached is not None and age is not None and 0 <= age <= POSITION_EXIT_FRESH_READ_SECONDS
+                    and self._position_exit_snapshot_revisions.get(scope, 0) == balance_order_revision(scope)):
                 return [dict(item) for item in cached]
             return None
         finally:
@@ -3137,23 +3198,36 @@ class AutomationSchedulerService(SchedulerService):
             last_block_reason=block_reason[:160],
             claimed_at=None,
         )
-        db.add(job)
+        # A fresh cycle key alone cannot prevent concurrent entry and monitor
+        # lanes from queuing simultaneous work for the same profile.
+        fields = {
+            key: getattr(job, key) for key in (
+                "exit_cycle_key", "owner_user_id", "profile_id", "profile_key", "profile_name",
+                "provider", "market", "scheduler_slot", "symbol", "retry_count", "max_retries",
+                "next_retry_at", "status", "last_block_reason", "claimed_at",
+            )
+        }
+        fields["diagnostics_json"] = self._retry_diagnostics_json(
+            job, block_reason=block_reason, read_failure=read_failure,
+            now=now, retry_scheduled_for=next_retry_at,
+        )
         try:
-            db.flush()
+            inserted = db.execute(insert(PositionExitRetryJob).from_select(
+                list(fields),
+                select(*(literal(value, type_=PositionExitRetryJob.__table__.c[key].type)
+                         for key, value in fields.items())).where(
+                    ~scoped.filter(PositionExitRetryJob.status.in_(POSITION_EXIT_JOB_ACTIVE_STATUSES)).exists(),
+                ),
+            ))
         except IntegrityError:
             db.rollback()
             return db.query(PositionExitRetryJob).filter_by(
                 exit_cycle_key=exit_cycle_key[:180]
             ).first()
-        job.diagnostics_json = self._retry_diagnostics_json(
-            job,
-            block_reason=block_reason,
-            read_failure=read_failure,
-            now=now,
-            retry_scheduled_for=next_retry_at,
-        )
         db.commit()
-        db.refresh(job)
+        if inserted.rowcount != 1:
+            return scoped.filter(PositionExitRetryJob.status.in_(POSITION_EXIT_JOB_ACTIVE_STATUSES)).first()
+        job = scoped.filter_by(exit_cycle_key=job.exit_cycle_key).one()
         logger.warning(
             "KIS held-position exit read failed; retry scheduled owner_user_id=%s profile_id=%s profile_key=%s symbol=%s read_operation=%s retry_index=1 max_retries=%s retry_scheduled_for=%s http_status=%s tr_id=%s path=%s",
             owner_user_id,
@@ -3186,6 +3260,10 @@ class AutomationSchedulerService(SchedulerService):
             "tr_id": read_failure.get("tr_id"),
             "path": read_failure.get("path"),
             "msg_cd": read_failure.get("msg_cd"),
+            **{key: read_failure.get(key) for key in (
+                "msg1", "request_source", "duration_ms", "rate_limit_wait_ms",
+                "account_scope", "concurrent_requests", "token_retry_index",
+            )},
             "error_type": read_failure.get("error_type"),
             "retryable": read_failure.get("retryable") is True,
             "retry_index": int(read_failure.get("retry_index") or 0),
@@ -3523,14 +3601,27 @@ class AutomationSchedulerService(SchedulerService):
                     runtime_settings=self.runtime_settings,
                     strategy_profiles=self.automation_profiles,
                 )
-                result = exit_service.run_scheduler_once(
-                    db,
-                    scheduler_slot=job.scheduler_slot,
-                    symbol=job.symbol,
-                    now=now,
-                    exit_cycle_key=job.exit_cycle_key,
-                    retry_index=retry_index,
-                )
+                with balance_request_source("held_position_retry", retry_index=retry_index):
+                    result = exit_service.run_scheduler_once(
+                        db, scheduler_slot=job.scheduler_slot, symbol=job.symbol, now=now,
+                        exit_cycle_key=job.exit_cycle_key, retry_index=retry_index,
+                    )
+                scope = kis_client_cache_scope(client)
+                if scope is not None:
+                    safety = result.get("safety") or {}
+                    failure = safety.get("read_failure") or {}
+                    reason = result.get("block_reason") or result.get("reason")
+                    with self._position_exit_positions_lock:
+                        lock = self._position_exit_scope_locks.setdefault(scope, threading.Lock())
+                    with lock, self._position_exit_positions_lock:
+                        self._position_exit_positions_cache.pop(scope, None)
+                        last_read, unavailable = self._position_exit_read_status.get(scope, (None, False))
+                        if failure.get("read_operation") == "positions":
+                            self._position_exit_read_status[scope] = (last_read, True)
+                        elif not failure and (result.get("submitted") or result.get("real_order_submitted") or reason in {
+                            "no_exit_candidate", "no_exit_trigger", "position_not_found", "insufficient_holdings",
+                        }):
+                            self._position_exit_read_status[scope] = (now.astimezone(UTC), False)
             except Exception as exc:
                 job.status = "hard_blocked"
                 job.last_block_reason = f"exit_retry_worker_failed:{type(exc).__name__}"[:160]
@@ -3671,7 +3762,7 @@ class AutomationSchedulerService(SchedulerService):
             job.diagnostics_json = json.dumps(
                 {
                     "block_reason": job.last_block_reason,
-                    "retry_succeeded": True,
+                    "retry_succeeded": job.status in {"resolved_hold", "resolved_existing_order"},
                     "exit_cycle_key": job.exit_cycle_key,
                     "owner_user_id": job.owner_user_id,
                     "profile_id": job.profile_id,

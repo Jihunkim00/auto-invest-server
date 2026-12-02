@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from openai import APIError, APITimeoutError, OpenAI
+from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 
 from app.brokers.kis_client import KisClient, to_float
 from app.config import get_settings
@@ -109,6 +109,7 @@ class KisGptPreview:
     gpt_analysis_status: str = "not_run"
     gpt_analysis_reason: str | None = None
     request_usage: dict[str, Any] | None = None
+    gpt_completion_reason: str | None = None
 
 
 class KisWatchlistPreviewService:
@@ -523,6 +524,7 @@ class KisWatchlistPreviewService:
                 else:
                     if str(item.get("gpt_analysis_status") or "").strip().lower() == "completed":
                         item["gpt_analysis_status"] = "failed"
+                        item["gpt_completion_reason"] = "gpt_missing_required_scores"
                         item["gpt_analysis_reason"] = (
                             item.get("gpt_analysis_reason")
                             or "GPT scores were incomplete."
@@ -1823,6 +1825,7 @@ class KisWatchlistPreviewService:
             **({"gpt_v1_usage": gpt.request_usage} if gpt.request_usage is not None else {}),
             "gpt_analysis_status": gpt_analysis_status,
             "gpt_analysis_reason": gpt_analysis_reason,
+            "gpt_completion_reason": gpt.gpt_completion_reason,
             "event_risk": event_risk,
             "warnings": _dedupe(warnings),
             "block_reasons": _dedupe(block_reasons),
@@ -2009,6 +2012,7 @@ class KisWatchlistPreviewService:
             confidence=gpt.confidence,
             gpt_analysis_status=gpt.gpt_analysis_status,
             gpt_analysis_reason=gpt.gpt_analysis_reason,
+            gpt_completion_reason=gpt.gpt_completion_reason,
             request_usage=gpt.request_usage,
         )
 
@@ -2625,6 +2629,7 @@ class KisPreviewGptAdvisor:
                 gating_notes=[f"GPT advisory unavailable; {fallback_scope} kept hold/watch."],
                 gpt_analysis_status="failed",
                 gpt_analysis_reason="OpenAI client unavailable.",
+                gpt_completion_reason="gpt_client_unavailable",
             )
 
         usage = {}
@@ -2649,8 +2654,26 @@ class KisPreviewGptAdvisor:
                 indicator_payload=indicator_payload,
                 market_session=market_session,
             )
-            return replace(result, request_usage={**usage, "status": "completed"} if usage else None)
+            missing_scores = indicator_status in SCOREABLE_INDICATOR_STATUSES and (
+                result.ai_buy_score is None or result.ai_sell_score is None
+            )
+            return replace(
+                result,
+                gpt_completion_reason="gpt_missing_required_scores" if missing_scores else "completed",
+                request_usage={**usage, "status": "incomplete_scores" if missing_scores else "completed"}
+                if usage else None,
+            )
         except Exception as exc:
+            if isinstance(exc, (APITimeoutError, TimeoutError)):
+                completion_reason = "gpt_request_timeout"
+            elif isinstance(exc, (APIConnectionError, ConnectionError)):
+                completion_reason = "gpt_transport_failure"
+            elif usage.get("status") == "received":
+                completion_reason = "gpt_invalid_structured_output"
+            elif isinstance(exc, APIError):
+                completion_reason = "gpt_api_error"
+            else:
+                completion_reason = "gpt_analysis_failed"
             fallback_scope = (
                 "quant-only KIS OHLCV preview"
                 if indicator_status in SCOREABLE_INDICATOR_STATUSES
@@ -2666,7 +2689,8 @@ class KisPreviewGptAdvisor:
                 gating_notes=[f"GPT advisory unavailable; {fallback_scope} kept hold/watch."],
                 gpt_analysis_status="failed",
                 gpt_analysis_reason=type(exc).__name__ if isinstance(exc, APIError) else _safe_error(exc),
-                request_usage={**usage, "status": "timeout" if isinstance(exc, APITimeoutError) else "failed"}
+                gpt_completion_reason=completion_reason,
+                request_usage={**usage, "status": "timeout" if completion_reason == "gpt_request_timeout" else "failed"}
                 if usage else None,
             )
 

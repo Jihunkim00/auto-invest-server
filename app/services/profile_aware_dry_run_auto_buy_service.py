@@ -1329,6 +1329,7 @@ class ProfileAwareDryRunAutoBuyService:
                 "final_selected": bool(item.get("final_selected")),
                 "diagnostics_json": _json({
                     "canonical_profile_pipeline": True,
+                    "gpt_completion_reason": item.get("gpt_completion_reason"),
                     "candidate_score_gate": score_gate_by_symbol.get(symbol),
                     "runtime_quant_candidate_count": response.get(
                         "runtime_quant_candidate_count"

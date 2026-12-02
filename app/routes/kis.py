@@ -1,13 +1,14 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.brokers.base import KisApiError, KisAuthError, KisConfigurationError
+from app.brokers.kis_balance_coordination import balance_request_source
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_client import KisClient
 from app.config import get_settings
@@ -211,10 +212,11 @@ def get_kis_market_bars(symbol: str, limit: int = 120, db: Session = Depends(get
 
 
 @router.get("/account/balance")
-def get_kis_account_balance(db: Session = Depends(get_db)):
+def get_kis_account_balance(request: Request, db: Session = Depends(get_db)):
     client = _client(db)
     try:
-        return client.get_account_balance()
+        with balance_request_source("admin_dashboard", display_owner=_dashboard_admin_id(request, db)):
+            return client.get_account_balance()
     except KisConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except KisAuthError as exc:
@@ -252,10 +254,11 @@ def get_kis_possible_order(
 
 
 @router.get("/account/positions")
-def list_kis_positions(db: Session = Depends(get_db)):
+def list_kis_positions(request: Request, db: Session = Depends(get_db)):
     client = _client(db)
     try:
-        positions = client.list_positions()
+        with balance_request_source("admin_dashboard", display_owner=_dashboard_admin_id(request, db)):
+            positions = client.list_positions()
         return {
             "provider": "kis",
             "environment": client.settings.kis_env,
@@ -1182,6 +1185,14 @@ def _dedupe_strings(values: list[str]) -> list[str]:
         if value and value not in result:
             result.append(value)
     return result
+
+
+def _dashboard_admin_id(request, db):
+    from app.services.auth_service import get_session_user
+
+    token = request.cookies.get(get_settings().session_cookie_name)
+    user = get_session_user(db, token, touch=False) if token else None
+    return user.id if user is not None and user.role == "admin" else None
 
 
 def _client(db: Session) -> KisClient:

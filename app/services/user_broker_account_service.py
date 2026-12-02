@@ -4,6 +4,7 @@ import json
 import math
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Mapping
@@ -11,6 +12,10 @@ from typing import Any, Mapping
 import requests
 from sqlalchemy.orm import Session
 
+from app.brokers.kis_balance_coordination import (
+    invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
+    share_display_balance,
+)
 from app.db.models import User, UserBrokerCredential
 from app.services.broker_credential_crypto_service import (
     BrokerCredentialCryptoService,
@@ -163,9 +168,16 @@ class UserKisReadOnlyClient:
         self.timeout_seconds = timeout_seconds
 
     def get_snapshot(self) -> dict[str, Any]:
-        balance_response = self._snapshot_part(
-            'balance', KIS_BALANCE_PATH, KIS_BALANCE_TR_IDS[self.environment],
-            self._balance_params(), _require_kis_balance_shape,
+        from app.services.kis_order_account_scope import kis_client_cache_scope
+
+        balance_response = share_display_balance(
+            kis_client_cache_scope(self),
+            (KIS_BALANCE_PATH, KIS_BALANCE_TR_IDS[self.environment], id(self.http_client),
+             self.timeout_seconds),
+            lambda: self._snapshot_part(
+                'balance', KIS_BALANCE_PATH, KIS_BALANCE_TR_IDS[self.environment],
+                self._balance_params(), _require_kis_balance_shape,
+            ),
         )
         orders_response = self._snapshot_part(
             'open_orders', KIS_OPEN_ORDERS_PATH, KIS_OPEN_ORDERS_TR_ID,
@@ -240,10 +252,22 @@ class UserKisReadOnlyClient:
                 credential_identity=self.credential_identity,
             )
             token = self._token(force_refresh=True)
-            response = self._send_get(path, tr_id=tr_id, params=params, token=token)
+            response = self._send_get(path, tr_id=tr_id, params=params, token=token, token_retry_index=1)
             if _kis_auth_failure(response):
                 raise UserBrokerAuthenticationError('user KIS authentication failed')
-        payload = _require_kis_read_response(response)
+        try:
+            payload = _require_kis_read_response(response)
+        except UserBrokerUnavailableError as exc:
+            if path == KIS_BALANCE_PATH:
+                try:
+                    data = response.json()
+                except ValueError:
+                    data = None
+                exc.details.update(safe_balance_response_fields(data, sensitive=(
+                    self.credentials.get('app_key'), self.credentials.get('app_secret'),
+                    self.credentials.get('account_no'), token,
+                )))
+            raise
         # A partial account read must never be represented as a complete empty
         # account. Keep the existing bounded read policy; do not hide later pages.
         if str(getattr(response, 'headers', {}).get('tr_cont', '')).upper() in {'M', 'F'}:
@@ -273,6 +297,7 @@ class UserKisReadOnlyClient:
         tr_id: str,
         params: dict[str, str],
         token: str,
+        token_retry_index: int = 0,
     ):
         url = f'{KIS_BASE_URLS[self.environment]}{path}'
         headers = {
@@ -285,15 +310,35 @@ class UserKisReadOnlyClient:
             'authorization': f'Bearer {token}',
             'tr_id': tr_id,
         }
-        try:
-            return self.http_client.get(
-                url, params=params, headers=headers, timeout=self.timeout_seconds
-            )
-        except Exception as exc:
-            raise UserBrokerUnavailableError(
-                'user KIS account request failed',
-                details={'error_type': type(exc).__name__},
-            ) from exc
+        from app.services.kis_gpt_shadow_market_data import production_kis_request
+        from app.services.kis_order_account_scope import kis_client_cache_scope
+
+        balance = path == KIS_BALANCE_PATH
+        telemetry = observe_balance_request(
+            kis_client_cache_scope(self), token_retry_index=token_retry_index,
+        ) if balance else nullcontext({})
+        with production_kis_request(), telemetry as details:
+            try:
+                response = self.http_client.get(
+                    url, params=params, headers=headers, timeout=self.timeout_seconds
+                )
+            except Exception as exc:
+                details['error_type'] = type(exc).__name__
+                raise UserBrokerUnavailableError(
+                    'user KIS account request failed',
+                    details={'error_type': type(exc).__name__},
+                ) from exc
+            if balance:
+                details['http_status'] = _status_code(response)
+                try:
+                    data = response.json()
+                except ValueError:
+                    data = None
+                details.update(safe_balance_response_fields(data, sensitive=(
+                    self.credentials.get('app_key'), self.credentials.get('app_secret'),
+                    self.credentials.get('account_no'), token,
+                )))
+            return response
 
     def _balance_params(self) -> dict[str, str]:
         return {
@@ -429,6 +474,16 @@ class UserKisLiveTradingClient(UserKisReadOnlyClient):
         }
 
     def _post_order(self, path: str, *, tr_id: str, payload: dict[str, str]) -> dict[str, Any]:
+        from app.services.kis_order_account_scope import kis_client_cache_scope
+
+        scope = kis_client_cache_scope(self)
+        invalidate_display_balance(scope)
+        try:
+            return self._submit_order_request(path, tr_id=tr_id, payload=payload)
+        finally:
+            invalidate_display_balance(scope)
+
+    def _submit_order_request(self, path: str, *, tr_id: str, payload: dict[str, str]) -> dict[str, Any]:
         token = self._token()
         response = self._send_post(path, tr_id=tr_id, payload=payload, token=token)
         if _kis_auth_failure(response):

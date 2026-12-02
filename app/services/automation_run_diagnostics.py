@@ -67,6 +67,8 @@ def finish_trace(trace, result):
         first = next((row for row in decisions if row['reason_code'] == reason), None)
         # A terminal summary such as no_gpt_completed_execution_candidate
         # must not replace the earlier C65 block and its actual score.
+        if first is None and reason in {'no_gpt_completed_execution_candidate', 'no_completed_gpt_final_candidate'}:
+            first = next((row for row in decisions if row['gate_name'] == 'GPT_COMPLETION'), None)
         first = first or (decisions[0] if decisions else blocks[0] if blocks else None)
         if first:
             trace['first_blocked_gate'] = dict(first)
@@ -179,6 +181,9 @@ def record_preview(preview):
         # These are the calculated production preview results, including each
         # rejected candidate. Null is retained for analyses that did not run.
         items = [row for row in preview.get('items', []) if row.get('selected_by_a_top5')]
+        passed_c = [row for row in items if row.get('quant_c_status') == 'analyzed'
+                    and row.get('quant_c_score') is not None and row['quant_c_score'] >= 65]
+        gpt_reasons = {}
         record_gate('WATCHLIST', actual=len(preview.get('runtime_input_symbols') or []),
                     required='profile watchlist available',
                     reason=None if preview.get('runtime_input_symbols') else 'watchlist_empty')
@@ -195,10 +200,17 @@ def record_preview(preview):
         for row in items:
             gpt_status = row.get('gpt_analysis_status')
             reached = gpt_status in {'completed', 'failed'}
-            complete = gpt_status == 'completed' and row.get('gpt_used') is True
+            completion_reason = row.get('gpt_completion_reason')
+            complete = (gpt_status == 'completed' and row.get('gpt_used') is True
+                        and completion_reason != 'gpt_missing_required_scores')
+            if reached:
+                gpt_reasons[row['symbol']] = 'completed' if complete else completion_reason or 'gpt_analysis_failed'
+            elif row in passed_c:
+                gpt_reasons[row['symbol']] = 'gpt_not_requested'
             record_gate('GPT_COMPLETION', actual=gpt_status if reached else None, required='completed',
                         status=('PASS' if complete else 'FAILED') if reached else 'NOT_REACHED',
-                        reason=None if complete else 'gpt_analysis_failed' if reached else 'not_reached',
+                        reason=None if complete else gpt_reasons.get(row['symbol'], 'not_reached'),
+                        completion_reason=gpt_reasons.get(row['symbol']),
                         symbol=row['symbol'], stage='gpt', duration_ms=performance.get('gpt_total_ms', 0))
             score = row.get('ai_buy_score') if complete else None
             record_gate('GPT60', actual=score, required=60.0, symbol=row['symbol'], stage='gpt',
@@ -211,3 +223,11 @@ def record_preview(preview):
                         reason=None if final is not None and final >= 65 else
                                'below_profile_buy_threshold' if complete else 'not_reached',
                         duration_ms=performance.get('final_ranking_ms', 0))
+        trace['gpt_completion'] = {
+            'c_qualified_count': len(passed_c),
+            'requested_count': preview.get('gpt_attempted_count'),
+            'completed_count': sum(reason == 'completed' for reason in gpt_reasons.values()),
+            'candidate_reasons': gpt_reasons,
+            'reason': ('no_c_qualified_candidate' if items and not passed_c else
+                       'gpt_not_requested' if passed_c and preview.get('gpt_attempted_count') == 0 else None),
+        }
