@@ -66,7 +66,7 @@ class KisShadowMarketData:
         self.session_factory = session_factory
         self.capacity = capacity
 
-    def _get(self, path, tr_id, params, deadline):
+    def _get(self, path, tr_id, params, deadline, *, allow_continuation=False):
         global _last_shadow_request
         if not (self.settings.kis_enabled and self.settings.kis_base_url):
             return None, 0
@@ -94,7 +94,8 @@ class KisShadowMarketData:
             )
             response.raise_for_status()
             data = response.json()
-            if not isinstance(data, dict) or data.get("rt_cd") != "0" or response.headers.get("tr_cont") == "M":
+            if (not isinstance(data, dict) or data.get("rt_cd") != "0"
+                    or (not allow_continuation and response.headers.get("tr_cont") in {"M", "F"})):
                 return None, 1
             return data, 1
         except (ValueError, requests.RequestException):
@@ -109,6 +110,29 @@ class KisShadowMarketData:
         }, deadline)
         seen = datetime.now(KST)
         return (seen, dividend_events(payload, symbol, seen) if payload else None), count
+
+    def history_page(self, symbol, trading_date, cursor, deadline):
+        from app.brokers.kis_client import (
+            KIS_INTRADAY_BARS_PATH, KIS_INTRADAY_BARS_TR_ID, normalize_domestic_intraday_bars,
+        )
+
+        if (self.settings.kis_env not in {"live", "real", "prod"} or not re.fullmatch(r"[0-9]{6}", symbol)
+                or trading_date >= datetime.now(KST).date()):
+            return None, 0
+        payload, count = self._get(KIS_INTRADAY_BARS_PATH, KIS_INTRADAY_BARS_TR_ID, {
+            "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol,
+            "FID_INPUT_DATE_1": trading_date.strftime("%Y%m%d"),
+            "FID_INPUT_HOUR_1": cursor.strftime("%H%M%S"),
+            "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "",
+        }, deadline, allow_continuation=True)
+        rows = (payload or {}).get("output2")
+        if not isinstance(rows, list) or len(rows) > 120:
+            return None, count
+        # Normalize each row separately so conflicting duplicate bars remain detectable.
+        normalized = [bar for row in rows if isinstance(row, dict) and row.get("cntg_vol") not in ("", None)
+                      for bar in normalize_domestic_intraday_bars(symbol, [row], trading_date=trading_date)
+                      if bar["session_date"] == trading_date.isoformat() and timestamp(bar["timestamp"]) <= cursor]
+        return normalized, count
 
     def sector(self, code, decision, deadline):
         if not re.fullmatch(r"[0-9]{4}", code):

@@ -108,7 +108,23 @@ void main() {
     };
     client.gptShadowResponse = {
       'usage': {'monthly_estimated_v2_usd': .045},
-      'items': [{'symbol': '005930', 'gpt_v2_status': 'partial'}],
+      'items': [
+        {
+          'symbol': '000660',
+          'c_score_version': 'c-sl-reversal-v3',
+          'legacy_c_score': 72,
+          'reversal_score_c_v3': 82.92,
+          'reversal_stage_c_v3': 'reversal_confirmed',
+          'gpt_v2_status': 'skipped_c_gate',
+          'data_quality_c_v3': 'partial',
+          'c_v3_gate_passed': false,
+          'c_v3_block_reasons': ['limited_reward_to_risk'],
+          'c_v3_components': {'daily_oversold': 35, 'stop_loss_fit': 81},
+        },
+      ],
+      'historical_c_v2': [
+        {'symbol': '005930', 'gpt_v2_status': 'partial', 'c_v2_score': 77},
+      ],
     };
     await tester.pumpWidget(MaterialApp(
       home: AutomationProfileScreen(apiClient: ApiClient(client: client)),
@@ -124,7 +140,21 @@ void main() {
     await tester.tap(panel);
     await tester.pumpAndSettle();
     expect(find.textContaining('USD 0.0450'), findsOneWidget);
+    final current = find.text('000660 · C V3 섀도 전용');
+    await tester.ensureVisible(current);
+    await tester.pumpAndSettle();
+    await tester.tap(find.ancestor(of: current, matching: find.byType(ListTile)).first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('C V1 실거래 점수 72.00 · C V3 82.92'), findsOneWidget);
+    expect(find.text('손익비 부족'), findsOneWidget);
+    expect(find.text('일봉 과매도 35.00'), findsOneWidget);
+    final history = find.text('이전 C V2 분석 기록');
+    await tester.ensureVisible(history);
+    await tester.pumpAndSettle();
+    await tester.tap(find.ancestor(of: history, matching: find.byType(ListTile)).first);
+    await tester.pumpAndSettle();
     expect(find.text('005930 · partial'), findsOneWidget);
+    expect(find.textContaining('C V2 77'), findsOneWidget);
     expect(client.writes, isEmpty);
   });
 

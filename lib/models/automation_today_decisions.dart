@@ -14,6 +14,7 @@ class AutomationTodayDecisions {
     required this.slots,
     this.executionHistory = const <AutomationTodayDecisionSlot>[],
     this.orderReconciliation,
+    this.cV3Shadow = const [],
   });
 
   static const empty = AutomationTodayDecisions(
@@ -41,6 +42,7 @@ class AutomationTodayDecisions {
   final List<AutomationTodayDecisionSlot> slots;
   final List<AutomationTodayDecisionSlot> executionHistory;
   final Map<String, dynamic>? orderReconciliation;
+  final List<Map<String, dynamic>> cV3Shadow;
 
   bool get hasProfile => profileId != null;
   bool get isLoadedForToday => tradeDateKst.isNotEmpty;
@@ -77,6 +79,12 @@ class AutomationTodayDecisions {
       orderReconciliation: json['order_reconciliation'] is Map
           ? Map<String, dynamic>.from(json['order_reconciliation'] as Map)
           : null,
+      cV3Shadow: json['c_v3_shadow'] is List
+          ? (json['c_v3_shadow'] as List)
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList(growable: false)
+          : const [],
       tradeDateKst: _string(json['trade_date_kst'] ?? json['tradeDateKst']),
       timezone: _string(json['timezone']).isEmpty
           ? 'Asia/Seoul'

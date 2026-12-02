@@ -56,6 +56,7 @@ from app.services.profile_universe_service import profile_price_exclusion_reason
 from app.services.quant_signal_service import QuantSignalService
 from app.services.runtime_setting_service import RuntimeSettingService
 from app.services.kis_gpt_shadow_service import ShadowSnapshot, production_gpt_request, schedule_snapshot, shadow_worker
+from app.services.reversal_quant_v3_service import C_SCORE_VERSION
 from app.services.kis_gpt_usage import KST, V1_PROMPT_VERSION, V1_SCORE_VERSION, read_pricing, usage_record
 from app.services.kis_stop_loss_aware_feature_service import timestamp as shadow_timestamp
 from app.services.technical_indicator_service import (
@@ -377,7 +378,7 @@ class KisWatchlistPreviewService:
         shadow_run_key = None
         v2_status = None
         if v2_schedule and v2_schedule["gpt_v2_shadow_enabled"] and quant_ranked_candidates:
-            shadow_run_key = f"kis_ab_v2_{uuid.uuid4().hex}"
+            shadow_run_key = f"kis_ab_v3_{uuid.uuid4().hex}"
             try:
                 shared = self._gpt_shadow_snapshot(
                     shadow_run_key, v2_schedule, runtime_a_top5, market_snapshots,
@@ -1060,6 +1061,9 @@ class KisWatchlistPreviewService:
         if shadow_run_key:
             payload["gpt_shadow"] = {
                 "run_key": shadow_run_key, "status": v2_status, "shadow_only": True,
+                "c_score_version": C_SCORE_VERSION,
+                "failure_reason": {"skipped_capacity": "shadow_run_capacity_or_storage_unavailable",
+                                   "failed": "shadow_worker_enqueue_failed"}.get(v2_status),
                 "effective_schedule_snapshot": v2_schedule,
                 "a_top_symbols": [item["symbol"] for item in runtime_a_top5],
                 "v2_completion_is_independent": True,

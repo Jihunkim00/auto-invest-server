@@ -1,0 +1,18 @@
+[
+  {
+    "observation_key": "v2:005930",
+    "gpt_v2_export_version": "pr144-v2",
+    "c_score_version": null,
+    "reversal_score_c_v3": null,
+    "c_v3_gate_passed": null,
+    "c_v3_block_reasons": null
+  },
+  {
+    "observation_key": "v3:005930",
+    "gpt_v2_export_version": "pr145-v3",
+    "c_score_version": "c-sl-reversal-v3",
+    "reversal_score_c_v3": 82.92,
+    "c_v3_gate_passed": true,
+    "c_v3_block_reasons": "[]"
+  }
+]

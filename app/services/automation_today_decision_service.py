@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ from app.services.kis_daily_entry_accounting import simulated_order
 
 
 KST = ZoneInfo('Asia/Seoul')
+logger = logging.getLogger(__name__)
 SYSTEM_AUTOMATION_RUN_MODES = (
     'automation_scheduler_profile_analysis', 'automation_entry_slot_recovery',
 )
@@ -128,8 +130,37 @@ class AutomationTodayDecisionService:
             'profile_status': schedule.get('status'),
             'slots': decisions,
             'execution_history': history,
+            'c_v3_shadow': self._latest_shadow(db, profile, current, local_date),
             'order_reconciliation': order_reconciliation if profile.get('provider') == 'kis' else None,
         }
+
+    @staticmethod
+    def _latest_shadow(db, profile, current, local_date):
+        if profile.get('provider') != 'kis' or profile.get('id') is None:
+            return []
+        from app.services.kis_gpt_shadow_service import latest_shadow_results
+        from app.services.reversal_quant_v3_service import C_SCORE_VERSION
+
+        fields = (
+            'symbol', 'c_score_version', 'legacy_c_score', 'reversal_score_c_v3', 'c_v3_components',
+            'reversal_stage_c_v3', 'downtrend_continuation_risk_c_v3', 'chase_risk_c_v3',
+            'stop_loss_fit_score_c_v3', 'data_quality_c_v3', 'c_v3_gate_passed', 'c_v3_block_reasons',
+            'gpt_buy_score_v2', 'shadow_final_score', 'gpt_v2_status', 'duration_ms', 'failure_reason',
+            'effective_stop_loss_pct', 'effective_take_profit_pct',
+        )
+        # A shadow read failure must be isolated from the production Home feed.
+        try:
+            with db.begin_nested():
+                shadow = latest_shadow_results(
+                    db, profile['id'], profile.get('owner_user_id'), include_history=False,
+                    day_start=datetime.combine(local_date, time.min, KST),
+                    day_end=current.astimezone(KST),
+                )
+        except Exception as exc:
+            logger.warning('Home C V3 shadow read failed type=%s', type(exc).__name__)
+            return []
+        return [{key: row.get(key) for key in fields} for row in shadow['items']
+                if row.get('c_score_version') == C_SCORE_VERSION]
 
     @staticmethod
     def _with_scheduler_outcome(db, decision, *, profile, owner_user_id, local_date):

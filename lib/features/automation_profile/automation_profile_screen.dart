@@ -8,6 +8,7 @@ import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/section_card.dart';
 import '../../models/automation_strategy_profile.dart';
+import '../dashboard/widgets/c_v3_shadow_result.dart';
 
 class AutomationProfileScreen extends StatefulWidget {
   const AutomationProfileScreen({
@@ -1318,6 +1319,7 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
                   if (snapshot.hasError) return const Text('섀도 분석을 불러오지 못했습니다.');
                   final items = snapshot.data?['items'];
                   final usage = snapshot.data?['usage'];
+                  final history = snapshot.data?['historical_c_v2'];
                   final spent = usage is Map ? usage['monthly_estimated_v2_usd'] : null;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1326,9 +1328,22 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
                         Text('이 프로필의 월 V2 추정 비용 '
                             '${spent is num ? 'USD ${spent.toStringAsFixed(4)}' : '집계 데이터 없음'}'),
                       if (items is List && items.isNotEmpty)
-                        for (final row in items.whereType<Map>()) _gptResult(row)
+                        for (final row in items.whereType<Map>())
+                          if (row['c_score_version'] == 'c-sl-reversal-v3')
+                            CV3ShadowResult(row: row)
+                          else
+                            _gptResult(row)
                       else
                         const Text('저장된 섀도 분석이 없습니다.'),
+                      if (history is List && history.isNotEmpty)
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: const Text('이전 C V2 분석 기록'),
+                          children: [
+                            for (final row in history.whereType<Map>())
+                              _gptResult(row),
+                          ],
+                        ),
                     ],
                   );
                 },
@@ -1345,6 +1360,8 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
       final amount = row[key];
       return amount is num ? '${(amount * 100).toStringAsFixed(2)}%' : '—';
     }
+    final historical = row['c_score_version'] == 'c-10m30m-v2' || row['c_v2_score'] != null;
+    final recorded = historical ? "C V2 ${value('c_v2_score')} · 최종 ${value('final_score_v2')} · ${value('decision_timestamp')}\n" : '';
     final events = row['corporate_events'];
     final eventText = events is List && events.isNotEmpty
         ? events.whereType<Map>().map((e) => '${e['event_type']} ${e['event_date'] ?? ''}').join(', ')
@@ -1353,6 +1370,7 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
       contentPadding: EdgeInsets.zero,
       title: Text('${value('symbol')} · ${value('gpt_v2_status')}'),
       subtitle: Text(
+        '$recorded'
         'V1 ${value('legacy_gpt_buy_score')} · V2 단기 ${value('gpt_buy_score_short')}'
         ' · 장기 ${value('gpt_buy_score_long')} · 종합 ${value('gpt_buy_score_v2')}\n'
         '손절 안전 ${value('stop_loss_safety_score')} · 손절 ${pct('effective_stop_loss_pct')}'
