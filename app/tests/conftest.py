@@ -6,6 +6,9 @@ from pathlib import Path
 os.environ.setdefault("ALPACA_API_KEY", "test-key")
 os.environ.setdefault("ALPACA_SECRET_KEY", "test-secret")
 os.environ.setdefault("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+# Default clients must not pick up a billable OpenAI key from the local .env.
+# Tests that exercise OpenAI explicitly inject their own client or transport.
+os.environ["OPENAI_API_KEY"] = ""
 
 # app.db.database builds its SQLAlchemy engine at import time, so tests must
 # point DATABASE_URL at an isolated writable DB before any app DB imports.
@@ -73,8 +76,8 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
-def _forbid_external_kis_transport(monkeypatch):
-    """Mocks remain usable, but a forgotten mock cannot reach real KIS HTTP."""
+def _forbid_external_broker_and_openai_transport(monkeypatch):
+    """Mocks remain usable, but a forgotten mock cannot reach KIS or OpenAI."""
     import httpx
     import requests
     from urllib.parse import urlparse
@@ -83,6 +86,8 @@ def _forbid_external_kis_transport(monkeypatch):
         hostname = urlparse(str(url)).hostname or ''
         if hostname == 'koreainvestment.com' or hostname.endswith('.koreainvestment.com'):
             pytest.fail('External KIS HTTP is forbidden; use FakeBroker/FakeKisClient or mock transport')
+        if hostname == 'api.openai.com':
+            pytest.fail('External OpenAI HTTP is forbidden; use a mock transport')
 
     requests_send = requests.adapters.HTTPAdapter.send
     def guarded_requests(self, request, *args, **kwargs):

@@ -108,6 +108,8 @@ class Settings(BaseSettings):
     kis_gpt_shadow_kis_concurrency: int = 1
     kis_gpt_shadow_calendar_ttl_seconds: int = 21600
     kis_gpt_shadow_master_dir: str | None = None
+    kis_gpt_shadow_history_path: str | None = None
+    kis_gpt_shadow_history_daily_requests: int = 160
     kis_gpt_shadow_cost_bps: float = 0.0
     kis_account_state_max_stale_seconds: float = 5.0
     # Read-only account reads may retry three times: 5 seconds, then 15

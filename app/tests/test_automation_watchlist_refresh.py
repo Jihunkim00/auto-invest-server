@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -421,6 +422,66 @@ def _canonical_watchlist_scheduler(
         lambda: db_session,
     )
     return scheduler, harness
+
+
+@pytest.mark.parametrize(
+    ("analysis_date", "enabled", "worker_mode", "expected_date"),
+    [
+        (date(2026, 12, 1), True, "ready", date(2026, 12, 1)),
+        ("2026-12-01", True, "ready", date(2026, 12, 1)),
+        (None, True, "ready", date(2026, 12, 2)),
+        (datetime(2026, 12, 1, 16, tzinfo=UTC), True, "ready", date(2026, 12, 2)),
+        ("2026-11-28T16:00:00Z", True, "ready", date(2026, 12, 2)),
+        (None, False, "ready", None),
+        (None, True, "absent", None),
+        (None, True, "error", date(2026, 12, 2)),
+    ],
+)
+def test_watchlist_dividend_prefetch_uses_trading_date_and_is_best_effort(
+    db_session, monkeypatch, caplog, analysis_date, enabled, worker_mode, expected_date,
+):
+    from types import SimpleNamespace
+    from app.services import kis_gpt_shadow_service
+
+    now = datetime(2026, 12, 2, 9, 20, tzinfo=ZoneInfo("Asia/Seoul"))
+    scheduler = AutomationSchedulerService()
+    monkeypatch.setattr(automation_scheduler_module, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(automation_scheduler_module.AutomationExecutionAuthorityService,
+                        "snapshot", lambda self, db: {"scheduler_allowed": True})
+    monkeypatch.setattr(scheduler.runtime_settings, "get_settings_read_only", lambda db: {
+        "automation_profile_scheduler_enabled": True, "quant_selection_mode": "A_TOP5_C_GPT",
+    })
+    monkeypatch.setattr(scheduler.automation_profiles, "selected_profile_schedule", lambda *args, **kwargs: {
+        "status": "active", "profile_key": "test-profile", "profile": {
+            "provider": "kis", "market": "KR", "gpt_analysis": {"gpt_v2_shadow_enabled": enabled},
+        },
+    })
+    scheduler.automation_watchlist_update_service = SimpleNamespace(
+        update_automation_watchlist=lambda *args, **kwargs: {
+            "status": "success", "result": "success", "updated": True,
+        },
+    )
+    monkeypatch.setattr(automation_scheduler_module.AutomationProfileWatchlistService, "build",
+                        lambda *args, **kwargs: {"items": [{"symbol": "005930"}]})
+    calls = []
+
+    def prefetch(symbols, trading_date, bind):
+        calls.append((symbols, trading_date, bind))
+        if worker_mode == "error":
+            raise RuntimeError("worker failure")
+
+    def worker():
+        assert enabled
+        return None if worker_mode == "absent" else SimpleNamespace(prefetch_dividends=prefetch)
+
+    monkeypatch.setattr(kis_gpt_shadow_service, "shadow_worker", worker)
+    context = {"refresh_slot": "09:20", "analysis_slot": "09:30", "refresh_at": now}
+    if analysis_date is not None:
+        context["analysis_date"] = analysis_date
+    result = scheduler._execute_automation_watchlist_refresh(now, context=context)
+    assert result["status"] == "success" and result["updated"] is True
+    assert calls == [(["005930"], expected_date, db_session.get_bind())] if expected_date else calls == []
+    assert ("Could not enqueue shadow dividend prefetch" in caplog.text) == (worker_mode == "error")
 
 
 def test_refresh_slots_follow_canonical_analysis_schedule_and_next_status(

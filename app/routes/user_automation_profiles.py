@@ -20,7 +20,7 @@ from app.services.automation_profile_service import (
     AutomationProfileValidationError,
 )
 from app.services.automation_profile_watchlist_service import AutomationProfileWatchlistService
-from app.services.kis_gpt_shadow_service import latest_shadow_results
+from app.services.kis_gpt_shadow_service import latest_shadow_results, latest_shadow_slot_status
 
 
 router = APIRouter(
@@ -109,7 +109,8 @@ def my_profile_gpt_shadow(
 ):
     try:
         profile = service.get_owned(db, profile_id, int(user.id))
-        return latest_shadow_results(db, profile.id, int(user.id))
+        return {**latest_shadow_results(db, profile.id, int(user.id)),
+                'shadow_analysis_status': latest_shadow_slot_status(db, profile.id, f'user-{int(user.id)}')}
     except AutomationProfileNotFound as exc:
         raise _service_error(exc) from exc
 

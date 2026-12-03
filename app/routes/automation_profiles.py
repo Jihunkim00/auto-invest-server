@@ -24,7 +24,7 @@ from app.services.automation_profile_watchlist_service import AutomationProfileW
 from app.services.auth_dependencies import require_admin_or_uninitialized_legacy_access
 from app.db.models import User
 from app.services.symbol_search_service import SymbolSearchService
-from app.services.kis_gpt_shadow_service import latest_shadow_results
+from app.services.kis_gpt_shadow_service import latest_shadow_results, latest_shadow_slot_status
 
 
 router = APIRouter(
@@ -106,7 +106,8 @@ def profile_gpt_shadow(
 ):
     try:
         profile = _get_admin_profile(service, db, profile_id, user)
-        return latest_shadow_results(db, profile.id, profile.owner_user_id)
+        return {**latest_shadow_results(db, profile.id, profile.owner_user_id),
+                'shadow_analysis_status': latest_shadow_slot_status(db, profile.id, 'admin')}
     except AutomationProfileNotFound as exc:
         raise _service_error(exc) from exc
 

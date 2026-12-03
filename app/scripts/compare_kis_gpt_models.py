@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.db.models import KisGptShadowObservation, QuantABObservation
-from app.services.kis_gpt_shadow_service import METHOD_EXPERIMENT, PROMPT_VERSION, SCORE_VERSION, StopLossGptAdvisor
+from app.services.kis_gpt_shadow_service import METHOD_EXPERIMENT, SCORE_VERSION, SYSTEM_PROMPTS, StopLossGptAdvisor
 from app.services.kis_gpt_usage import ShadowRequestError
 
 
@@ -23,7 +23,8 @@ def compare_stored_prompt(sessions, settings, observation_key, *, advisor_factor
         analysis = json.loads(shadow.analysis_json)
         usage = json.loads(legacy.intraday_snapshot_metadata_json or "{}").get("gpt_v1_usage") or {}
         evidence = analysis.get("gpt_v2_prompt_input")
-        if not evidence or analysis.get("prompt_version") != PROMPT_VERSION or analysis.get("gpt_score_version") != SCORE_VERSION:
+        prompt_version = analysis.get("prompt_version")
+        if not evidence or prompt_version not in SYSTEM_PROMPTS or analysis.get("gpt_score_version") != SCORE_VERSION:
             raise ShadowRequestError("matching_v2_prompt_version_unavailable")
         if not usage.get("model") or not usage.get("reasoning_effort") or legacy.a_gpt_buy_score is None:
             raise ShadowRequestError("legacy_model_evidence_unavailable")
@@ -34,7 +35,8 @@ def compare_stored_prompt(sessions, settings, observation_key, *, advisor_factor
         ):
             raise ShadowRequestError("comparison_model_configuration_identical")
         profile_id = shadow.profile_id
-    advisor = advisor_factory(settings, model=usage["model"], effort=usage["reasoning_effort"], experiment=METHOD_EXPERIMENT)
+    advisor = advisor_factory(settings, model=usage["model"], effort=usage["reasoning_effort"],
+                              experiment=METHOD_EXPERIMENT, prompt_version=prompt_version)
     return advisor.analyze(evidence, min(120.0, max(1.0, settings.kis_gpt_shadow_deadline_seconds)),
                            sessions=sessions, request_key=f"{observation_key}:method-v1", observation_key=observation_key,
                            profile_id=profile_id, comparison=True)

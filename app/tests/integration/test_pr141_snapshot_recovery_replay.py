@@ -12,7 +12,7 @@ from app.db.models import (AutomationProfileWatchlistSnapshot, OrderLog,
 from app.services.market_data_snapshot_service import MarketDataSnapshotService
 from app.services.watchlist_snapshot_scheduler import WatchlistSnapshotScheduler
 from app.services.watchlist_snapshot_service import WatchlistSnapshotService
-from app.tests.integration.test_pr140_production_replay_20261028 import evidence, replay  # noqa: F401
+from app.tests.integration.test_pr140_production_replay_20261028 import evidence, replay, report_dir  # noqa: F401
 from app.tests.integration.test_pr138_full_pipeline_replay import synthetic_bars
 from app.tests.support.production_replay_oct28 import at
 from app.tests.test_watchlist_snapshot_recovery import FaultKisClient

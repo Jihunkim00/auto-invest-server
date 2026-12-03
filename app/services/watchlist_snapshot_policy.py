@@ -1,4 +1,5 @@
 """Bounded watchlist READs and non-sensitive error classification."""
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 import re
@@ -27,8 +28,9 @@ class SnapshotReadBudget:
         self.monotonic, self.min_interval = monotonic, min_interval
         self.last_read = None
         self.stopped = None
+        self.requests = Counter()
 
-    def before_read(self):
+    def before_read(self, *, kind="read"):
         try:
             self.checkpoint()
             if self.last_read is not None:
@@ -37,16 +39,17 @@ class SnapshotReadBudget:
                     self.wait(delay)
             self.checkpoint()
             self.reserve()  # Persist before HTTP; crashes cannot reset usage.
+            self.requests[kind] += 1
             self.last_read = self.monotonic()
         except SnapshotReadStopped as exc:
             self.stopped = str(exc)
             raise
 
 
-def check_snapshot_read():
+def check_snapshot_read(*, kind="read"):
     budget = _budget.get()
     if budget is not None:
-        budget.before_read()
+        budget.before_read(kind=kind)
 
 
 @contextmanager

@@ -1402,6 +1402,8 @@ class UserAutoTradingSchedulerService:
             'entry_blocked_by_position_management': position_blocked,
             'position_block_reason': position_result.get('reason') if position_blocked else None,
         })
+        if provider == 'kis' and (position_blocked or position_result.get('action') == 'sell'):
+            position_result['shadow_analysis_status'] = 'position_management_only'
         record_position_management(position_result)
         action = str(position_result.get('action') or '').strip().lower()
         if action == 'sell':
@@ -1422,7 +1424,8 @@ class UserAutoTradingSchedulerService:
                         run_key=run_key,
                         exit_reason=str(position_result.get('reason') or 'position_exit'),
                     )
-                return {**result, 'position_management': position_result}
+                return {**result, 'position_management': position_result,
+                        'shadow_analysis_status': position_result.get('shadow_analysis_status')}
         if position_result.get('positions') or position_result.get('entry_blocked'):
             return self._record_result(
                 db,
@@ -2738,6 +2741,8 @@ class UserAutoTradingSchedulerService:
         failure_diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         failure_payload = dict(failure_diagnostics or {})
+        if (position_management or {}).get('shadow_analysis_status'):
+            failure_payload['shadow_analysis_status'] = position_management['shadow_analysis_status']
         if failure_stage:
             failure_payload['failure_stage'] = str(failure_stage)
         result_stage = (

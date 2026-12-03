@@ -137,7 +137,7 @@ def create_session(db: Session, user: User) -> str:
     return token
 
 
-def get_session_user(db: Session, token: str | None) -> User | None:
+def get_session_user(db: Session, token: str | None, *, touch: bool = True) -> User | None:
     if not token:
         return None
 
@@ -151,16 +151,18 @@ def get_session_user(db: Session, token: str | None) -> User | None:
 
     now = utc_now()
     if _as_utc(session.expires_at) <= now:
-        db.delete(session)
-        db.commit()
+        if touch:
+            db.delete(session)
+            db.commit()
         return None
 
     user = db.query(User).filter(User.id == session.user_id).first()
     if user is None or not user.enabled:
         return None
 
-    session.last_seen_at = now
-    db.commit()
+    if touch:
+        session.last_seen_at = now
+        db.commit()
     return user
 
 

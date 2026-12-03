@@ -6,7 +6,10 @@ inquire_daily_ccld/inquire_daily_ccld.py. No submit/cancel transport is used.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import nullcontext
 import time
+
+from app.brokers.kis_balance_coordination import observe_balance_request, safe_balance_response_fields
 
 PATH = '/uapi/domestic-stock/v1/trading/inquire-daily-ccld'
 TR_IDS = {
@@ -91,7 +94,7 @@ def read_execution_page(*, credentials, get_token, send_get, budget,
 
 
 def read_account_page(*, credentials, get_token, send_get, budget, path,
-                      tr_id, params, continuation='', rows_key='output1'):
+                      tr_id, params, continuation='', rows_key='output1', balance_scope=None):
     """Strict account GET transport; preserve headers needed to prove completeness."""
     if path not in {PATH, '/uapi/domestic-stock/v1/trading/inquire-balance',
                     '/uapi/domestic-stock/v1/trading/inquire-psbl-rvsecncl'}:
@@ -114,9 +117,22 @@ def read_account_page(*, credentials, get_token, send_get, budget, path,
             'tr_id': tr_id, 'tr_cont': continuation,
         }
         try:
-            response = send_get(BASE_URLS[environment] + path, params=params,
-                                headers=headers, timeout=budget.take())
-            payload = response.json()
+            from app.services.kis_gpt_shadow_market_data import production_kis_request
+
+            wait_started = budget.clock()
+            timeout = budget.take()
+            telemetry = (observe_balance_request(balance_scope, rate_wait_seconds=budget.clock() - wait_started,
+                                                 token_retry_index=attempt)
+                         if path == '/uapi/domestic-stock/v1/trading/inquire-balance' else nullcontext({}))
+            with production_kis_request(), telemetry as details:
+                response = send_get(BASE_URLS[environment] + path, params=params,
+                                    headers=headers, timeout=timeout)
+                details['http_status'] = getattr(response, 'status_code', 500)
+                payload = response.json()
+                if balance_scope is not None:
+                    details.update(safe_balance_response_fields(payload, sensitive=(
+                        credentials['app_key'], credentials['app_secret'], account, token,
+                    )))
         except ExecutionHistoryError:
             raise
         except Exception:

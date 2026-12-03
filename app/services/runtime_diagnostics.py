@@ -95,7 +95,7 @@ def log_startup_state(settings: Any, scheduler_service: Any) -> None:
         "startup app_env=%s database_url=%s scheduler_enabled=%s "
         "kis_scheduler_effective=%s scheduler_thread_alive=%s "
         "scheduler_authority=%s production_trading_job_count=%s "
-        "scheduler_health_status=%s scheduler_current_stage=%s",
+        "scheduler_health_status=%s scheduler_current_stage=%s scheduler_health_reason=%s",
         getattr(settings, "app_env", None),
         sanitized_database_url(str(getattr(settings, "database_url", ""))),
         state["scheduler_enabled"],
@@ -105,6 +105,7 @@ def log_startup_state(settings: Any, scheduler_service: Any) -> None:
         len(state["production_trading_jobs"]),
         health.get('scheduler_health_status', 'unknown'),
         health.get('scheduler_current_stage', 'unknown'),
+        health.get('scheduler_health_reason') or 'none',
     )
 
 

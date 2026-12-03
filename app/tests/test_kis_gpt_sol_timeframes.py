@@ -250,7 +250,7 @@ def test_manual_compare_reuses_exact_prompt_and_exports_both_model_outcomes(sess
     evidence = {"effective_schedule_snapshot": _schedule(observed), "features": {"price_action_support": True}}
     analysis = {
         "gpt_v2_prompt_input": evidence, "gpt_v2_model": "gpt-6.2-sol", "gpt_v2_reasoning_effort": "medium",
-        "prompt_version": PROMPT_VERSION, "gpt_score_version": SCORE_VERSION,
+        "prompt_version": "stop-loss-aware-ko-v2.1", "gpt_score_version": SCORE_VERSION,
         "gpt_buy_score_v2": 70, "c_v2_score": 77, "strict_match_eligible": True,
     }
     legacy_usage = {"model": "gpt-6-luna", "reasoning_effort": "xhigh", "request_count": 1}
@@ -266,7 +266,7 @@ def test_manual_compare_reuses_exact_prompt_and_exports_both_model_outcomes(sess
                                    month_kst="2026-10", reserved_usd=.02, estimated_usd=.02,
                                    usage_json=json.dumps({
                                        "model": "gpt-6.2-sol", "reasoning_effort": "medium",
-                                       "prompt_version": PROMPT_VERSION, "scoring_version": SCORE_VERSION,
+                                       "prompt_version": "stop-loss-aware-ko-v2.1", "scoring_version": SCORE_VERSION,
                                    })))
         db.commit()
     fake = FakeOpenAI(output={"short": _judgment(), "long": _judgment(), "confidence": .8,

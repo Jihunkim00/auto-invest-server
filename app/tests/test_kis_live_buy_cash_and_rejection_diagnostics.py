@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from app.db.models import OrderLog, StrategyLiveAutoBuyAttempt, TradeRunLog
 from app.schemas.automation_profile import AutomationProfileWriteRequest
 from app.services.automation_profile_service import AutomationProfileService
+from app.services.automation_run_diagnostics import capture_run, finish_trace, new_trace, record_gate
 from app.services.kis_buy_cash import buy_cash_diagnostics
 from app.services.kis_order_validation_service import KisOrderValidationRequest, KisOrderValidationService
 from app.tests.test_strategy_dry_run_auto_buy_service import (
@@ -234,9 +236,16 @@ def test_rejections_preserve_target_risk_reason_and_zero_quantity(db_session, ca
         preview_override=preview(candidate), execution_mode="live",
     )
     assert result["reason"] == "account_total_exposure_cap_reached"
-    result = service(FakeTargetRisk(recommended=1)).run_once(
-        db_session, request(automation_profile_key=cash_profile, save_logs=False),
-        preview_override=preview(candidate), execution_mode="live",
-    )
+    trace = new_trace(owner_user_id=None, scheduler_slot="12:20",
+                      now_provider=lambda: datetime(2026, 12, 3, 3, 20, tzinfo=UTC))
+    with capture_run(trace):
+        record_gate("C65", actual=58, reason="c_score_below_threshold", symbol="OTHER")
+        result = service(FakeTargetRisk(recommended=1)).run_once(
+            db_session, request(automation_profile_key=cash_profile, save_logs=False),
+            preview_override=preview(candidate), execution_mode="live",
+        )
+        finish_trace(trace, result)
     assert result["reason"] == "simulated_quantity_zero"
     assert result["submission_eligible"] is False
+    assert trace["first_blocked_gate"]["gate_name"] == "SIZING"
+    assert trace["first_blocked_gate"]["actual_value"]["quantity"] == 0
