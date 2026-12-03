@@ -59,20 +59,31 @@ def c_v3_fields(*reasons):
     }
 
 
-def _session_minutes(raw, opened, cutoff):
-    """Validate exact coverage and reject conflicting duplicates without borrowing another date."""
-    checked = []
+def session_minute_coverage(raw, opened, cutoff):
+    """Count exact valid minute intervals and retain conflicting duplicate evidence."""
+    bars = {}
+    conflicts = set()
     for row in raw:
-        at = timestamp(row.get("timestamp") or row.get("datetime"))
-        if not at or not opened <= at <= cutoff - MINUTE:
-            continue
         volume = number(row.get("volume"))
         if volume is None or volume < 0:
             continue
-        checked.append(row)
-    bars = minute_bars(checked, opened, cutoff)
-    expected = int((cutoff - opened) / MINUTE)
-    return list(bars.values()) if expected > 0 and len(bars) == expected else None
+        for at, bar in minute_bars((row,), opened, cutoff).items():
+            if at in bars and bars[at] != bar:
+                conflicts.add(at)
+            bars[at] = bar
+    accepted = {at: bars[at] for at in sorted(bars) if at not in conflicts}
+    expected = max(0, int((cutoff - opened) / MINUTE))
+    return accepted, {
+        "current_session_expected_minutes": expected,
+        "current_session_received_minutes": len(bars),
+        "current_session_missing_minutes": expected - len(bars),
+        "current_session_conflicting_duplicates": len(conflicts),
+    }
+
+
+def _session_minutes(raw, opened, cutoff):
+    bars, coverage = session_minute_coverage(raw, opened, cutoff)
+    return list(bars.values()) if bars and len(bars) == coverage["current_session_expected_minutes"] else None
 
 
 def _frames(minutes, size):

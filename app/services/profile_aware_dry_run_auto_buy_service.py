@@ -863,6 +863,14 @@ class ProfileAwareDryRunAutoBuyService:
         )
         quantity = math.floor(recommended / price) if price > 0 else 0
         if quantity <= 0:
+            from app.services.automation_run_diagnostics import record_gate
+            record_gate(
+                "SIZING", reason="simulated_quantity_zero", stage="sizing",
+                symbol=selected.get("symbol"), required={"minimum_whole_share_quantity": 1},
+                actual={"price": price, "approved_notional_krw": recommended, "quantity": quantity,
+                        "available_cash_krw": target.get("available_cash_krw"),
+                        "sizing_multiplier": target.get("sizing_multiplier")},
+            )
             return self._blocked(selected, "simulated_quantity_zero")
         return {
             "action": "would_buy",

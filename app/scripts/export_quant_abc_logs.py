@@ -35,6 +35,13 @@ C_V3_COLUMNS = (
     "downtrend_continuation_risk_c_v3", "chase_risk_c_v3", "stop_loss_fit_score_c_v3",
     "reversal_stage_c_v3", "data_quality_c_v3", "confidence_c_v3", "c_v3_gate_passed",
     "c_v3_block_reasons", "c_v3_components", "c_v3_coverage", "shadow_final_score",
+    "scheduled_slot_at", "scan_started_at", "production_decision_at", "quote_request_started_at",
+    "quote_received_at", "quote_event_at", "quote_timestamp_source", "quote_timestamp_verified",
+    "snapshot_frozen_at", "candidate_feature_cutoff", "shadow_decision_at", "shadow_analysis_started_at",
+    "quote_age_seconds", "quote_future_delta_seconds", "strict_match_eligible", "primary_failure_reason",
+    "all_detected_data_issues", "historical_session_count", "historical_30m_count", "historical_30m_required",
+    "historical_30m_target", "current_session_expected_minutes", "current_session_received_minutes",
+    "current_session_missing_minutes", "current_session_conflicting_duplicates", "daily_bar_count",
 )
 FRONT_COLUMNS = (
     "observed_at", "decision_slot", "run_key", "experiment_cohort_key",

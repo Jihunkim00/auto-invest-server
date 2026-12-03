@@ -114,6 +114,15 @@ class AutomationTodayDecisionService:
         ) for slot in historical_slots]
         history = [self._with_scheduler_outcome(db, decision, profile=profile,
             owner_user_id=owner_user_id, local_date=local_date) for decision in history]
+        shadow_status = None
+        if profile.get('provider') == 'kis' and profile.get('id') is not None:
+            from app.services.kis_gpt_shadow_service import latest_shadow_slot_status
+            key = 'admin' if owner_user_id is None else f'user-{owner_user_id}'
+            try:
+                with db.begin_nested():
+                    shadow_status = latest_shadow_slot_status(db, profile['id'], key, now=current)
+            except Exception as exc:
+                logger.warning('Home C V3 slot status unavailable type=%s', type(exc).__name__)
         return {
             'trade_date_kst': local_date.isoformat(),
             'timezone': str(schedule.get('timezone') or 'Asia/Seoul'),
@@ -131,6 +140,7 @@ class AutomationTodayDecisionService:
             'slots': decisions,
             'execution_history': history,
             'c_v3_shadow': self._latest_shadow(db, profile, current, local_date),
+            'shadow_analysis_status': shadow_status,
             'order_reconciliation': order_reconciliation if profile.get('provider') == 'kis' else None,
         }
 
@@ -147,6 +157,11 @@ class AutomationTodayDecisionService:
             'stop_loss_fit_score_c_v3', 'data_quality_c_v3', 'c_v3_gate_passed', 'c_v3_block_reasons',
             'gpt_buy_score_v2', 'shadow_final_score', 'gpt_v2_status', 'duration_ms', 'failure_reason',
             'effective_stop_loss_pct', 'effective_take_profit_pct',
+            'primary_failure_reason', 'all_detected_data_issues', 'quote_timestamp_source',
+            'quote_age_seconds', 'quote_future_delta_seconds', 'historical_session_count',
+            'historical_30m_count', 'historical_30m_required', 'historical_30m_target',
+            'current_session_expected_minutes', 'current_session_received_minutes',
+            'current_session_missing_minutes', 'current_session_conflicting_duplicates', 'daily_bar_count',
         )
         # A shadow read failure must be isolated from the production Home feed.
         try:

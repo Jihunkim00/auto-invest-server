@@ -1049,6 +1049,8 @@ class AutomationSchedulerService(SchedulerService):
                             required='active configured current slot', reason=result.get('reason') or 'slot_not_due')
             finish_trace(trace, result)
         result['run_diagnostics'] = trace
+        if result.get('entry_blocked_by_position_management') and result.get('held_position_count'):
+            result['shadow_analysis_status'] = 'position_management_only'
         # Dedicated audit also covers early HOLD/BLOCK paths with no analysis run.
         with SessionLocal() as db:
             if existing_run_id is not None:

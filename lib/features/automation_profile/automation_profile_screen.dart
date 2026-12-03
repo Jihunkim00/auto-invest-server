@@ -1320,10 +1320,12 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
                   final items = snapshot.data?['items'];
                   final usage = snapshot.data?['usage'];
                   final history = snapshot.data?['historical_c_v2'];
+                  final slotStatus = CV3ShadowResult.slotStatus(snapshot.data?['shadow_analysis_status']);
                   final spent = usage is Map ? usage['monthly_estimated_v2_usd'] : null;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (slotStatus != null) Text(slotStatus),
                       if (usage is Map)
                         Text('이 프로필의 월 V2 추정 비용 '
                             '${spent is num ? 'USD ${spent.toStringAsFixed(4)}' : '집계 데이터 없음'}'),
@@ -1333,7 +1335,7 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
                             CV3ShadowResult(row: row)
                           else
                             _gptResult(row)
-                      else
+                      else if (slotStatus == null)
                         const Text('저장된 섀도 분석이 없습니다.'),
                       if (history is List && history.isNotEmpty)
                         ExpansionTile(

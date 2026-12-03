@@ -183,6 +183,8 @@ class _TodayDecisionSurface extends StatelessWidget {
                 style: const TextStyle(color: Colors.white60, fontSize: 12)),
           if (feed.orderReconciliation != null)
             KisOrderReconciliationStatus(status: feed.orderReconciliation!),
+          if (CV3ShadowResult.slotStatus(feed.shadowAnalysisStatus) case final status?)
+            Text(status),
           if (feed.cV3Shadow.isNotEmpty)
             ExpansionTile(
               key: const ValueKey('home-c-v3-shadow'),

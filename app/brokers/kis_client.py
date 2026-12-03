@@ -150,6 +150,7 @@ class KisClient:
 
     def get_domestic_stock_price(self, symbol: str) -> dict:
         normalized_symbol = symbol.strip()
+        request_started = datetime.now(UTC)
         response = self.request_get(
             KIS_PRICE_PATH,
             tr_id=KIS_PRICE_TR_ID,
@@ -158,7 +159,9 @@ class KisClient:
                 "FID_INPUT_ISCD": normalized_symbol,
             },
         )
+        received = datetime.now(UTC)
         output = _as_dict(response.get("output"))
+        trade_time = output.get("stck_cntg_hour")
         return {
             "provider": "kis",
             "environment": self.settings.kis_env,
@@ -174,6 +177,12 @@ class KisClient:
                 or output.get("market")
             ),
             "timestamp": self._timestamp_from_output(output),
+            "quote_request_started_at": request_started.isoformat(),
+            "quote_received_at": received.isoformat(),
+            "quote_timestamp_source": "broker_trade_time" if trade_time else
+                "broker_book_time" if output.get("aspr_acpt_hour") else "local_receipt",
+            "quote_broker_time": str(trade_time or output.get("aspr_acpt_hour") or "") or None,
+            "quote_broker_session_date": output.get("stck_bsop_date"),
             "raw_status": "ok",
             "raw": _safe_raw(response),
         }
@@ -478,6 +487,7 @@ class KisClient:
             )
         initial_start_time = current_time
         all_rows: list[dict] = []
+        shadow_pages = []
         seen_page_times: set[str] = set()
         page_count = 0
 
@@ -500,6 +510,7 @@ class KisClient:
             rows = [_as_dict(row) for row in _as_list(response.get('output2'))]
             if not rows:
                 break
+            shadow_pages.append((datetime.now(kst).isoformat(), rows))
             all_rows.extend(rows)
             times = sorted(
                 str(row.get('stck_cntg_hour') or '').zfill(6)
@@ -520,6 +531,11 @@ class KisClient:
             'requested_session_date': target_date.isoformat(),
             'requested_start_time': initial_start_time,
         }
+        self._last_intraday_shadow_rows = [
+            {**bar, 'available_at': observed} for observed, rows in shadow_pages
+            for row in rows if row.get('cntg_vol') not in ('', None)
+            for bar in normalize_domestic_intraday_bars(normalized_symbol, [row], trading_date=target_date)
+        ]
         return normalize_domestic_intraday_bars(
             normalized_symbol,
             all_rows,

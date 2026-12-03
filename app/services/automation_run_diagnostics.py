@@ -69,6 +69,8 @@ def finish_trace(trace, result):
         # must not replace the earlier C65 block and its actual score.
         if first is None and reason in {'no_gpt_completed_execution_candidate', 'no_completed_gpt_final_candidate'}:
             first = next((row for row in decisions if row['gate_name'] == 'GPT_COMPLETION'), None)
+        if first is None and reason == 'simulated_quantity_zero':
+            first = next((row for row in blocks if row['reason_code'] == reason), None)
         first = first or (decisions[0] if decisions else blocks[0] if blocks else None)
         if first:
             trace['first_blocked_gate'] = dict(first)
@@ -168,6 +170,9 @@ def record_position_management(result):
 def record_preview(preview):
     trace = _trace.get()
     if trace is not None:
+        shadow = preview.get('gpt_shadow') or {}
+        if shadow.get('status'):
+            trace['shadow_analysis_status'] = shadow['status']
         performance = preview.get('performance') or {}
         for stage, key in (('a_quant', 'a_quant_scan_ms'), ('c_quant', 'c_shadow_scan_ms'),
                            ('gpt', 'gpt_total_ms'), ('final_ranking', 'final_ranking_ms')):

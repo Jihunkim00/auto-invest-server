@@ -47,7 +47,9 @@ class CV3ShadowResult extends StatelessWidget {
     'insufficient_current_session_structure': '장중 반전 확인 자료 부족',
     'historical_price_basis_mismatch': '과거 가격 기준 불일치',
     'effective_sl_tp_unavailable': '유효 손절·익절 설정 없음',
-    'stale_or_future_quote': '시세 시각 불일치',
+    'stale_or_future_quote': '시세 시각 검증 실패',
+    'unverified_quote_timestamp': '거래소 시세 시각 미확인',
+    'historical_cache_unavailable': '과거 분봉 캐시 확인 불가',
     'entry_reference_unavailable': '진입 기준가 없음',
     'inconsistent_entry_reference': '기준가와 분봉 가격 불일치',
     'outside_regular_session': '정규장 외',
@@ -64,15 +66,22 @@ class CV3ShadowResult extends StatelessWidget {
   };
 
   static const statuses = {
-    'pending': '대기',
-    'completed': '완료',
+    'pending': 'GPT 분석 대기',
+    'completed': '분석 완료',
     'partial': '부분 완료',
     'unavailable': '분석 불가',
-    'skipped_c_gate': 'C V3 기준 미통과',
-    'skipped_capacity': '대기열 한도',
-    'timeout': '시간 초과',
+    'skipped_c_gate': 'C V3 분석 완료 — 전략 기준 미달',
+    'skipped_capacity': '분석 용량 초과',
+    'timeout': '제한 시간 초과',
     'failed': '실패',
   };
+
+  static String? slotStatus(Object? code) => switch (code) {
+        'position_management_only' => '보유 종목 관리 중 — 신규 진입 분석 미실행',
+        'skipped_capacity' => statuses['skipped_capacity'],
+        'failed' => '섀도 분석을 시작하지 못했습니다.',
+        _ => null,
+      };
 
   String _number(Object? value) =>
       value is num ? value.toStringAsFixed(2) : '—';
@@ -86,10 +95,28 @@ class CV3ShadowResult extends StatelessWidget {
     }
 
     final block = row['c_v3_block_reasons'];
+    final issues = row['all_detected_data_issues'];
+    final primary = row['primary_failure_reason'] ?? row['failure_reason'];
     final codes = <String>{
+      if (primary is String) primary,
       if (block is List) ...block.whereType<String>(),
-      if (row['failure_reason'] is String) row['failure_reason'] as String,
+      if (issues is List) ...issues.whereType<String>(),
     };
+    final historical = row['historical_30m_count'];
+    final required = row['historical_30m_required'];
+    final missing = row['current_session_missing_minutes'];
+    final historyLabel = historical is num && required is num
+        ? '${historical < required ? '과거 분봉 준비 중' : '과거 분봉'} $historical / $required개'
+        : null;
+    final status = row['gpt_v2_status'] == 'unavailable'
+        ? switch (primary) {
+            'insufficient_historical_macd_warmup' => historyLabel ?? '과거 분봉 준비 중',
+            'missing_conflicting_or_stale_session_minutes' => missing is num && missing > 0
+                ? '당일 분봉 누락 $missing개'
+                : reasons[primary],
+            _ => reasons[primary],
+          }
+        : statuses[row['gpt_v2_status']];
     final components = row['c_v3_components'];
     final quality = switch (row['data_quality_c_v3']) {
       'complete' => '충분',
@@ -104,12 +131,18 @@ class CV3ShadowResult extends StatelessWidget {
       title: Text('${row['symbol'] ?? '—'} · C V3 섀도 전용'),
       subtitle: Text(
           'C V1 실거래 점수 ${score('legacy_c_score')} · C V3 ${score('reversal_score_c_v3')}\n'
-          '$stage · ${statuses[row['gpt_v2_status']] ?? '—'}'),
+          '$stage · ${status ?? statuses[row['gpt_v2_status']] ?? '—'}'),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('하락 위험 ${score('downtrend_continuation_risk_c_v3')} · '
             '추격 위험 ${score('chase_risk_c_v3')} · 손절 적합성 ${score('stop_loss_fit_score_c_v3')}'),
         Text('데이터 $quality · C V3 기준 ${passed ? '통과' : '미통과'}'),
+        if (historyLabel != null) Text(historyLabel),
+        if (row['current_session_expected_minutes'] is num &&
+            row['current_session_received_minutes'] is num)
+          Text('당일 분봉 ${row['current_session_received_minutes']} / '
+              '${row['current_session_expected_minutes']}개'),
+        if (missing is num && missing > 0) Text('당일 분봉 누락 $missing개'),
         Text(
             "유효 손절 ${pct('effective_stop_loss_pct')} · 익절 ${pct('effective_take_profit_pct')}"),
         if (codes.isNotEmpty)

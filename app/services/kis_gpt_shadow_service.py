@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from openai import APIError, APIStatusError, APITimeoutError, OpenAI
@@ -16,11 +16,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import sessionmaker
 
 from app.core.constants import AI_WEIGHT, QUANT_WEIGHT
-from app.db.models import KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
+from app.db.models import AutomationSchedulerSlot, KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
 from app.schemas.kis_gpt_shadow import KisGptAnalysisSettings
 from app.services.kis_corporate_event_service import corporate_context
 from app.services.kis_gpt_shadow_market_data import KisShadowMarketData, load_sector_mapping
-from app.services.kis_reversal_history_cache import KisReversalHistoryCache
+from app.services.kis_reversal_history_cache import KisReversalHistoryCache, history_cache_path
+from app.services.kis_shadow_quote import QUOTE_MAX_AGE_SECONDS
 from app.services.kis_gpt_usage import (
     EFFORTS, ShadowRequestError, budget_limit, monthly_profile_estimate, provider_error,
     read_pricing, reserve_request, safe_model, settle_request, token_cost, usage_record, validate_v2_model,
@@ -31,7 +32,9 @@ from app.services.kis_stop_loss_aware_feature_service import (
 )
 from app.services.market_calendar_service import MarketCalendarService
 from app.services.reversal_quant_service import _normalize_daily
-from app.services.reversal_quant_v3_service import MIN_HISTORY, ReversalQuantV3Service, c_v3_fields
+from app.services.reversal_quant_v3_service import (
+    MIN_HISTORY, TARGET_HISTORY, ReversalQuantV3Service, c_v3_fields, session_minute_coverage,
+)
 
 logger = logging.getLogger(__name__)
 SCORE_VERSION = "stop-loss-aware-v2.1"
@@ -41,6 +44,15 @@ V2_EXPERIMENT = "shadow_configured_v2"
 METHOD_EXPERIMENT = "shadow_v2_prompt_v1_model_v1"
 MAX_OUTPUT_TOKENS = 3072
 MAX_INPUT_BYTES = 24000
+QUOTE_PROVENANCE = (
+    "quote_request_started_at", "quote_received_at", "quote_event_at", "quote_timestamp_source",
+    "quote_timestamp_verified", "quote_broker_time", "quote_age_seconds", "quote_future_delta_seconds",
+    "quote_event_after_receipt_seconds", "daily_received_at", "minute_received_at",
+)
+CURRENT_COVERAGE = (
+    "current_session_expected_minutes", "current_session_received_minutes",
+    "current_session_missing_minutes", "current_session_conflicting_duplicates",
+)
 WEIGHTS = {
     "stop_loss_safety_score": 30,
     "reversal_continuation_score": 25,
@@ -334,6 +346,10 @@ def _base(snapshot, schedule, item, settings):
                          "estimated_take_profit_price", "gpt_reason_v2", "final_score_v2",
                          "shadow_eligible", "shadow_rank", "shadow_final_score")),
         "corporate_events": [], "data_quality": "unavailable", "missing_inputs": [],
+        "historical_30m_required": MIN_HISTORY, "historical_30m_target": TARGET_HISTORY,
+        "strict_match_eligible": False,
+        **dict.fromkeys(("primary_failure_reason", "all_detected_data_issues", "historical_session_count",
+                         "historical_30m_count", "daily_bar_count", *CURRENT_COVERAGE)),
         "shadow_only": True,
         "gpt_v2_model": safe_model(settings.openai_v2_model),
         "gpt_v2_reasoning_effort": settings.openai_v2_reasoning_effort if settings.openai_v2_reasoning_effort in EFFORTS else None,
@@ -343,13 +359,15 @@ def _base(snapshot, schedule, item, settings):
 
 
 class KisGptShadowWorker:
-    def __init__(self, settings, *, advisor=None, market_data_factory=KisShadowMarketData):
+    def __init__(self, settings, *, advisor=None, market_data_factory=KisShadowMarketData, history_path=None):
         self.settings = settings
         self.closed = False
         workers = min(8, max(1, settings.kis_gpt_shadow_workers))
         queue = min(20, max(0, settings.kis_gpt_shadow_queue_size))
         self.runs = ThreadPoolExecutor(workers, thread_name_prefix="kis-shadow")
         self.run_capacity = threading.BoundedSemaphore(workers + queue)
+        self.prefetch = ThreadPoolExecutor(1, thread_name_prefix="kis-shadow-prefetch")
+        self.prefetch_capacity = threading.BoundedSemaphore(1)
         self.api = ThreadPoolExecutor(4, thread_name_prefix="kis-shadow-context")
         self.api_capacity = threading.BoundedSemaphore(4)
         self.kis_capacity = threading.Semaphore(min(4, max(0, settings.kis_gpt_shadow_kis_concurrency)))
@@ -360,12 +378,14 @@ class KisGptShadowWorker:
         self.market_data_factory = market_data_factory
         self.lock = threading.Lock()
         self.cache = {}
+        self.current_minutes = {}
         self.disclosures = {}
-        self.history = KisReversalHistoryCache()
+        self.history = KisReversalHistoryCache(history_path, daily_budget=settings.kis_gpt_shadow_history_daily_requests)
 
     def close(self):
         self.closed = True
         self.runs.shutdown(wait=True)
+        self.prefetch.shutdown(wait=True, cancel_futures=True)
         self.api.shutdown(wait=True, cancel_futures=True)
         self.gpt.shutdown(wait=True, cancel_futures=True)
 
@@ -407,7 +427,7 @@ class KisGptShadowWorker:
             return
         items = json.loads(snapshot.payload_json)["candidates"]
         symbols = tuple(item["symbol"] for item in items[:5])
-        self._submit_bounded(self.runs, self.run_capacity,
+        self._submit_bounded(self.prefetch, self.prefetch_capacity,
                              partial(self._warm_history, sessions, symbols, snapshot.decision.date()))
 
     def _warm_history(self, sessions, symbols, day):
@@ -466,7 +486,7 @@ class KisGptShadowWorker:
             return
         market = self.market_data_factory(self.settings, sessionmaker(bind=bind), self.kis_capacity)
         selected = tuple(symbols[:5])
-        self._submit_bounded(self.runs, self.run_capacity,
+        self._submit_bounded(self.prefetch, self.prefetch_capacity,
                              partial(self._prefetch, market, selected, analysis_date))
 
     def _prefetch(self, market, symbols, analysis_date):
@@ -498,11 +518,18 @@ class KisGptShadowWorker:
             return None, 0
 
     def _run(self, snapshot, session_factory):
+        run_started = time.perf_counter()
+        run_started_at = datetime.now(KST).isoformat()
         shared = json.loads(snapshot.payload_json)
         schedule = shared["schedule"]
         total_deadline = snapshot.frozen_at + min(120.0, max(1.0, self.settings.kis_gpt_shadow_deadline_seconds))
         deadline = total_deadline - .15
         results = [_base(snapshot, schedule, item, self.settings) for item in shared["candidates"]]
+        for item, result in zip(shared["candidates"], results):
+            result.update({key: item.get(key) for key in QUOTE_PROVENANCE})
+            result.update(shared.get("timing", {}), shadow_analysis_started_at=run_started_at,
+                          price_captured_at=item.get("captured_at"))
+        shared["performance"]["shadow_queue_wait_ms"] = round((run_started - snapshot.frozen_at) * 1000, 2)
         try:
             self._persist(session_factory, snapshot, schedule, results, pending=True)
         except Exception:
@@ -536,6 +563,7 @@ class KisGptShadowWorker:
                     result.update(gpt_v2_status="failed", failure_reason=type(exc).__name__)
                 if result["c_v3_block_reasons"] == ["analysis_pending"]:
                     result["c_v3_block_reasons"] = [result.get("failure_reason") or "c_v3_analysis_unavailable"]
+                result["primary_failure_reason"] = result.get("failure_reason")
                 result["duration_ms"] = round((time.perf_counter() - snapshot.frozen_at) * 1000, 2)
                 metrics = result.setdefault("performance", _metrics())
                 metrics["v2_decision_ready_ms"] = round((time.perf_counter() - snapshot.started) * 1000, 2)
@@ -551,13 +579,41 @@ class KisGptShadowWorker:
                 row.setdefault("performance", _metrics())["total_pipeline_ms"] = total
                 row.setdefault("gpt_v2_status", "failed")
             try:
+                persistence_started = time.perf_counter()
                 self._persist(session_factory, snapshot, schedule, results, deadline=total_deadline)
-                logger.info("C V3 shadow finished run=%s elapsed_ms=%.1f kis_requests=%s openai_requests=%s",
+                logger.info("C V3 shadow finished run=%s elapsed_ms=%.1f terminal_persistence_ms=%.1f kis_requests=%s openai_requests=%s",
                             snapshot.run_key, (time.perf_counter() - snapshot.frozen_at) * 1000,
+                            (time.perf_counter() - persistence_started) * 1000,
                             sum(row["performance"]["kis_request_count"] for row in results),
                             sum(row["performance"]["openai_request_count"] for row in results))
             except Exception:
                 logger.exception("Could not record terminal KIS GPT shadow observations")
+
+    def _reuse_current_minutes(self, item, opened, cutoff, received):
+        key = (item["symbol"], opened)
+        rows = []
+        for row in item["minute"]:
+            at = timestamp(row.get("timestamp") or row.get("datetime"))
+            available = timestamp(row.get("available_at")) or received
+            if at and opened <= at <= cutoff - MINUTE and (available is None or at + MINUTE <= available <= cutoff):
+                rows.append(row)
+        # Store only dated availability evidence, so later snapshots cannot
+        # insert revised bars into a replay with an earlier feature cutoff.
+        with self.lock:
+            known = self.current_minutes.pop(key, {})
+            for row in rows:
+                available = timestamp(row.get("available_at")) or received
+                if available:
+                    token = tuple(str(row.get(field)) for field in ("timestamp", "datetime", "open", "high", "low", "close", "volume"))
+                    if token in known:
+                        available = min(available, known[token][0])
+                    if token in known or len(known) < 1200:
+                        known[token] = (available, row)
+            self.current_minutes[key] = known
+            while len(self.current_minutes) > 64:
+                self.current_minutes.pop(next(iter(self.current_minutes)))
+            cached = [row for available, row in known.values() if available <= cutoff]
+        return rows + cached
 
     def _candidate(self, snapshot, shared, item, result, session_factory, market, deadline):
         if time.perf_counter() >= deadline:
@@ -566,10 +622,53 @@ class KisGptShadowWorker:
         schedule = shared["schedule"]
         opened, closed = timestamp(schedule["session_open"]), timestamp(schedule["session_close"])
         result["performance"] = performance = _metrics(**shared["performance"])
-        candles = minute_bars(item["minute"], opened, min(decision, closed)) if opened and closed else {}
-        quote_at = timestamp(item.get("quote_at"))
-        quote_invalid = bool(quote_at and not 0 <= (decision - quote_at).total_seconds() <= 60)
-        quote_fresh = bool(item.get("point_in_time_quote") and quote_at and not quote_invalid)
+        # Legacy in-memory snapshots are supported for replay. A clock without
+        # provenance in a new snapshot can never authorize the quoted price.
+        quote_at = timestamp(item.get("quote_event_at") or item.get("quote_at"))
+        quote_invalid = bool(item.get("quote_timestamp_failure") or (
+            quote_at and not 0 <= (decision - quote_at).total_seconds() <= QUOTE_MAX_AGE_SECONDS))
+        quote_fresh = bool(item.get("quote_timestamp_verified", item.get("point_in_time_quote"))
+                           and quote_at and not quote_invalid)
+        captured = timestamp(item.get("captured_at"))
+        daily_received = timestamp(item.get("daily_received_at")) or captured
+        minute_received = timestamp(item.get("minute_received_at"))
+        daily_after = bool(daily_received and daily_received > decision)
+        minute_after = bool(minute_received and minute_received > decision)
+        history = self.history.get(symbol, decision)
+        historical_count = sum(len(session[30]) for session in history) if history is not None else None
+        raw_minute = []
+        candles, coverage = {}, {}
+        if opened and closed and not minute_after:
+            minute_started = time.perf_counter()
+            raw_minute = self._reuse_current_minutes(item, opened, min(decision, closed), minute_received)
+            performance["current_minute_reuse_ms"] = round((time.perf_counter() - minute_started) * 1000, 2)
+            if raw_minute or item.get("minute_observed", True):
+                candles, coverage = session_minute_coverage(raw_minute, opened, min(decision, closed))
+        daily_dates = {day.date() for row in item["daily"]
+                       if (day := timestamp(row.get("timestamp") or row.get("date"))) and day.date() < decision.date()
+                       and (number(row.get("close")) or 0) > 0} if (
+                           not daily_after and item.get("daily_observed", True)) else None
+        result.update(
+            historical_session_count=len(history) if history is not None else None,
+            historical_30m_count=historical_count,
+            daily_bar_count=len(daily_dates) if daily_dates is not None else None,
+            **{key: coverage.get(key) for key in CURRENT_COVERAGE},
+        )
+        issues = [
+            reason for reason, detected in (
+                ("stale_or_future_quote", quote_invalid),
+                ("unverified_quote_timestamp", not quote_fresh and not quote_invalid),
+                ("adjusted_daily_snapshot_after_decision" if item.get("daily_price_basis") == "kis_adjusted"
+                 else "daily_snapshot_after_decision", daily_after),
+                ("minute_snapshot_after_decision", minute_after),
+                ("historical_cache_unavailable", history is None),
+                ("insufficient_historical_macd_warmup", historical_count is not None and historical_count < MIN_HISTORY),
+                ("missing_conflicting_or_stale_session_minutes", coverage.get("current_session_missing_minutes")
+                 or coverage.get("current_session_conflicting_duplicates")),
+                ("insufficient_completed_daily_history", daily_dates is not None and len(daily_dates) < 24),
+            ) if detected
+        ]
+        result["all_detected_data_issues"] = issues
         entry = number(item.get("proposed_entry_price")) if quote_fresh else None
         source = "proposed_entry" if entry and entry > 0 else "estimated_current_price"
         if source == "estimated_current_price":
@@ -580,27 +679,31 @@ class KisGptShadowWorker:
                 source = "estimated_last_completed_minute_close"
         observed_sl = schedule["effective_stop_loss_pct"] if schedule["stop_loss_enabled"] else None
         observed_tp = schedule["effective_take_profit_pct"] if schedule["take_profit_enabled"] else None
-        if entry and entry > 0:
+        if entry and entry > 0 and not (quote_invalid or daily_after or minute_after):
             result.update(estimated_entry_price=entry,
                           estimated_stop_loss_price=entry * (1 - observed_sl) if observed_sl is not None else None,
                           estimated_take_profit_price=entry * (1 + observed_tp) if observed_tp is not None else None,
                           entry_reference_source=source)
         available_horizons = [name for name, info in schedule["analysis_horizons"].items()
                               if info["status"] == "available"]
-        captured = timestamp(item.get("captured_at"))
-        if item.get("daily_price_basis") == "kis_adjusted" and captured and captured.date() > decision.date():
-            result.update(gpt_v2_status="unavailable", failure_reason="adjusted_daily_snapshot_after_decision",
-                          missing_inputs=["point_in_time_daily_ohlcv"])
+        if quote_invalid or daily_after or minute_after or history is None:
+            reason = issues[0] if quote_invalid else next(issue for issue in issues if issue in {
+                "adjusted_daily_snapshot_after_decision", "daily_snapshot_after_decision",
+                "minute_snapshot_after_decision", "historical_cache_unavailable",
+            })
+            result.update(**c_v3_fields(reason), gpt_v2_status="unavailable", failure_reason=reason,
+                          shadow_eligible=False, missing_inputs=issues)
             return
-        history = self.history.get(symbol, decision.date())
         scorer = ReversalQuantV3Service()
-        scoring = dict(raw_minute=item["minute"], daily=item["daily"], history=history,
+        scoring = dict(raw_minute=raw_minute, daily=item["daily"], history=history,
                        schedule=schedule, decision=decision, entry=entry,
-                       quote_at=quote_at if quote_fresh or quote_invalid else None)
-        if (sum(len(session[30]) for session in history) < MIN_HISTORY or not candles
+                       quote_at=quote_at if quote_fresh else None)
+        if (historical_count < MIN_HISTORY or not candles
                 or not entry or not schedule["regular_session"] or observed_sl is None or observed_tp is None
-                or quote_invalid):
+                or coverage.get("current_session_missing_minutes") or coverage.get("current_session_conflicting_duplicates")):
+            c_started = time.perf_counter()
             c = scorer.score(**scoring)
+            performance["c_v3_ms"] = round((time.perf_counter() - c_started) * 1000, 2)
             result.update(**c, gpt_v2_status="unavailable", shadow_eligible=False,
                           failure_reason=next(iter(c["c_v3_block_reasons"]), "c_v3_critical_inputs_unavailable"),
                           missing_inputs=c["c_v3_block_reasons"])
@@ -627,6 +730,8 @@ class KisGptShadowWorker:
         daily = _normalize_daily(item["daily"], before=decision.date())
         missing = ["executed_buy_sell_imbalance", "time_of_day_relative_volume",
                    "order_book_imbalance", "slippage_estimate"]
+        if not quote_fresh:
+            missing.append("unverified_quote_timestamp")
         features = build_features(minute=candles, frames=frames, daily=daily, entry=entry,
                                   entry_source=source, schedule=schedule, session_open=opened, decision=decision)
         if features["vwap_session_coverage"] != "from_open":
@@ -651,6 +756,7 @@ class KisGptShadowWorker:
         if time.perf_counter() >= deadline:
             raise TimeoutError
         performance["execution_strength_ms"] = round((time.perf_counter() - context_started) * 1000, 2)
+        performance["shadow_context_ms"] = performance["execution_strength_ms"]
         performance["kis_request_count"] = (
             (dividend_count if dividend_cache == "miss" else 0)
             + (sector_count if sector_cache == "miss" else 0) + execution_count
@@ -776,6 +882,7 @@ class KisGptShadowWorker:
             market_context=shared["market_context"], market_regime=shared["market_regime"],
             price_captured_at=item.get("captured_at"),
             strict_match_eligible=quote_fresh and len(available_horizons) == 2
+                and (shared.get("timing", {}).get("production_decision_at") or decision.isoformat()) == decision.isoformat()
                 and entry == number(item["price"]) and observed_sl is not None and observed_tp is not None,
         )
         if not c["c_v3_gate_passed"]:
@@ -894,6 +1001,7 @@ class KisGptShadowWorker:
                 for result in results:
                     if result.get("gpt_buy_score_v2") is not None or result.get("gpt_v2_status") == "completed":
                         result.update(gpt_v2_status="timeout", failure_reason="shadow_persistence_deadline_exceeded",
+                                      primary_failure_reason="shadow_persistence_deadline_exceeded",
                                       shadow_eligible=False, shadow_rank=None, gpt_buy_score_v2=None,
                                       shadow_final_score=None, final_score_v2=None)
                         result["performance"]["shadow_timeout_count"] = 1
@@ -904,7 +1012,7 @@ class KisGptShadowWorker:
 def start_shadow_worker(settings):
     global _LOOP
     if _LOOP is None:
-        _LOOP = KisGptShadowWorker(settings)
+        _LOOP = KisGptShadowWorker(settings, history_path=history_cache_path(settings))
 
 
 def stop_shadow_worker():
@@ -916,6 +1024,31 @@ def stop_shadow_worker():
 
 def shadow_worker():
     return _LOOP
+
+
+def latest_shadow_slot_status(db, profile_id, account_key, *, now=None):
+    current = now or datetime.now(KST)
+    start = current.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    slot = db.scalars(select(AutomationSchedulerSlot).where(
+        AutomationSchedulerSlot.profile_id == profile_id,
+        AutomationSchedulerSlot.account_key == account_key,
+        AutomationSchedulerSlot.provider == "kis",
+        AutomationSchedulerSlot.scheduled_at >= start,
+        AutomationSchedulerSlot.finished_at <= current.astimezone(UTC),
+    ).order_by(AutomationSchedulerSlot.scheduled_at.desc()).limit(1)).first()
+    if slot is None:
+        return None
+    try:
+        payload = json.loads(slot.result_json or "{}")
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    trace = payload.get("run_diagnostics") or {}
+    status = payload.get("shadow_analysis_status") or trace.get("shadow_analysis_status")
+    if status is None and slot.reason == "no_exit_condition" and str(slot.status).upper() == "HOLD":
+        status = "position_management_only"
+    return status if status in {"position_management_only", "skipped_capacity", "failed"} else None
 
 
 def latest_shadow_results(db, profile_id, owner_user_id, *, include_history=True, day_start=None, day_end=None):

@@ -1,5 +1,5 @@
 import csv
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import json
 from math import sin
 from pathlib import Path
@@ -7,19 +7,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.db.models import CompanyEvent, KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
+from app.db.models import AutomationSchedulerSlot, CompanyEvent, KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
 from app.scripts.export_quant_abc_logs import read_rows, v3_comparisons
 from app.services.automation_today_decision_service import AutomationTodayDecisionService
 from app.services.kis_gpt_shadow_market_data import KisShadowMarketData
 from app.services.kis_gpt_shadow_service import (
-    KisGptShadowWorker, ShadowSnapshot, latest_shadow_results, shadow_final_decision,
+    KisGptShadowWorker, ShadowSnapshot, latest_shadow_results, latest_shadow_slot_status, shadow_final_decision,
 )
 from app.services.kis_reversal_history_cache import KisReversalHistoryCache, prior_sessions
+from app.services.kis_shadow_quote import shadow_quote
 from app.services.kis_stop_loss_aware_feature_service import KST, MINUTE
+from app.services.kis_watchlist_preview_service import KisWatchlistPreviewService
 from app.services.reversal_quant_service import ReversalQuantService
 from app.services.reversal_quant_v3_service import (
     C_SCORE_VERSION, HIGH_RISK, ReversalQuantV3Service, _classify, _gates, _session_vwap,
-    c_v3_fields, macd_histogram,
+    c_v3_fields, macd_histogram, session_minute_coverage,
 )
 from app.tests.support.reversal_quant_v3_cases import CONFIRMED, OPEN, minute_rows, score, scoring_inputs
 
@@ -235,13 +237,133 @@ def test_historical_page_uses_official_krx_date_cursor_and_interval_volume(monke
     assert len(calls) == 1
 
 
+def test_history_restart_resumes_pages_and_enforces_the_shared_daily_budget(tmp_path, monkeypatch):
+    path = tmp_path / "market-history.sqlite3"
+    opened, closed = prior_sessions(OPEN.date())[0]
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.time.sleep", lambda seconds: None)
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.prior_sessions", lambda day: [(opened, closed)])
+    raw = minute_rows(opened, [100] * 78)
+    calls = []
+
+    def page(symbol, day, cursor, deadline):
+        calls.append(cursor.strftime("%H:%M"))
+        return [row for row in raw if row["timestamp"] <= cursor.isoformat()][-120:], 1
+
+    def cache():
+        return KisReversalHistoryCache(path, daily_budget=4, clock=lambda: OPEN)
+
+    market = SimpleNamespace(settings=SimpleNamespace(kis_read_only_min_interval_seconds=1), history_page=page)
+    assert cache().warm(market, ("005930",), OPEN.date(), closed=lambda: len(calls) == 2) == 2
+    assert cache().get("005930", OPEN) == []
+    assert cache().warm(market, ("005930", "005930"), OPEN.date(), closed=lambda: False) == 2
+    assert calls == ["15:29", "13:29", "11:29", "09:29"]
+    assert len(cache().get("005930", OPEN)[0][30]) == 13
+    assert cache().get("005930", OPEN - timedelta(seconds=1)) == []
+    assert cache().warm(market, ("005930", "000660"), OPEN.date(), closed=lambda: False) == 0
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("source,seconds,dated,verified,reason", [
+    ("local_receipt", None, False, False, None),
+    ("unverified", None, False, False, None),
+    ("broker_trade_time", -10, False, False, None),
+    ("broker_trade_time", -10, True, True, None),
+    ("broker_book_time", -10, True, False, None),
+    ("broker_trade_time", -61, True, True, "stale_or_future_quote"),
+    ("broker_trade_time", 1, True, False, "stale_or_future_quote"),
+    ("broker_trade_time", -86400, True, False, "stale_or_future_quote"),
+])
+def test_quote_clock_provenance(source, seconds, dated, verified, reason):
+    cutoff = OPEN + 180 * MINUTE
+    event = cutoff + timedelta(seconds=seconds) if seconds is not None else None
+    quote = {"quote_timestamp_source": source, "timestamp": cutoff.astimezone(UTC).isoformat(),
+             "quote_received_at": cutoff.astimezone(UTC).isoformat()}
+    if event:
+        quote["quote_broker_time"] = event.strftime("%H%M%S")
+        if dated:
+            quote["quote_broker_session_date"] = event.strftime("%Y%m%d")
+    result = shadow_quote({"quote": quote}, scoring_inputs()["schedule"], cutoff)
+    assert result["quote_received_at"] == cutoff.isoformat()
+    assert result["quote_timestamp_verified"] is verified
+    assert result["quote_timestamp_failure"] == reason
+    assert result["quote_age_seconds"] == (-seconds if dated and source == "broker_trade_time" else None)
+    if seconds == 1:
+        assert result["quote_future_delta_seconds"] == 1
+
+
+@pytest.mark.parametrize("scan_time,freeze_ms", [
+    ("11:10:18.144213", 84323.52), ("12:20:00.404487", 75976.64), ("13:46:05.809084", 89653.33),
+])
+def test_december_3_scan_order_and_readiness_when_quotes_and_history_are_unavailable(shadow_db, scan_time, freeze_ms):
+    import time
+    from app.config import get_settings
+    from app.services.kis_gpt_shadow_service import schedule_snapshot
+    from app.services.kis_stop_loss_aware_feature_service import timestamp
+
+    _, sessions = shadow_db
+    scan = timestamp(f"2026-12-03T{scan_time}")
+    frozen = scan + timedelta(milliseconds=freeze_ms)
+    opened = scan.replace(hour=9, minute=0, second=0, microsecond=0)
+    profile = {"id": 5, "owner_user_id": 1, "effective_settings": {"exit": {
+        "stop_loss_enabled": True, "stop_loss_pct": -1.3, "take_profit_enabled": True, "take_profit_pct": 3}}}
+    schedule = schedule_snapshot(profile, frozen, scan.strftime("%H:%M"), {}, user_scheduled=False)
+    assert schedule["analysis_horizons"]["long"]["checkpoint_at"] == (frozen + 60 * MINUTE).isoformat()
+    candidates, quotes, intraday = [], {}, {}
+    for index, symbol in enumerate(("022100", "064400", "085620", "140410", "326030")):
+        receipt = scan + timedelta(seconds=28 + 7 * index)
+        candidates.append({"symbol": symbol, "current_price": 100, "quant_buy_score": 80})
+        quotes[symbol] = {"quote_received_at": receipt.isoformat(), "daily_received_at": receipt.isoformat(),
+                          "quote": {"timestamp": receipt.astimezone(UTC).isoformat(),
+                                    "quote_timestamp_source": "local_receipt"}}
+        intraday[symbol] = {"bars": minute_rows(opened, [100] * 80),
+                            "metadata": {"received_at": (frozen - timedelta(seconds=1)).isoformat()}}
+    # Keep a genuinely future, dated exchange quote as a control in each scan.
+    future = frozen.replace(microsecond=0) + timedelta(seconds=1)
+    quotes["326030"]["quote"].update(quote_timestamp_source="broker_trade_time",
+        quote_broker_time=future.strftime("%H%M%S"), quote_broker_session_date=future.strftime("%Y%m%d"))
+    snapshot = KisWatchlistPreviewService._gpt_shadow_snapshot(
+        "dec3", schedule, candidates, quotes, intraday, {}, {}, scan, time.perf_counter(), time.perf_counter(),
+        cutoff=frozen, scan_started_at=scan, freeze_wall=frozen,
+    )
+    worker = KisGptShadowWorker(get_settings(), market_data_factory=FakeKisClient)
+    try:
+        worker._run(snapshot, sessions)
+    finally:
+        worker.close()
+    with sessions() as db:
+        items = latest_shadow_results(db, 5, 1)["items"]
+        assert len(items) == 5 and latest_shadow_results(db, 5, 2)["items"] == []
+        for index, item in enumerate(items):
+            assert item["production_decision_at"] == scan.isoformat()
+            assert item["shadow_decision_at"] == frozen.isoformat()
+            assert scan < timestamp(item["quote_received_at"]) < frozen
+            assert item["historical_30m_count"] == 0 and item["historical_30m_required"] == 60
+            assert item["current_session_received_minutes"] == item["current_session_expected_minutes"]
+            assert item["primary_failure_reason"] == ("stale_or_future_quote" if index == 4
+                                                       else "insufficient_historical_macd_warmup")
+            assert "insufficient_historical_macd_warmup" in item["all_detected_data_issues"]
+            assert item["strict_match_eligible"] is False
+            assert item["performance"]["openai_request_count"] == item["performance"]["kis_request_count"] == 0
+
+
+def test_causal_session_close_truncates_only_the_remaining_horizon():
+    from app.services.kis_gpt_shadow_service import schedule_snapshot
+
+    profile = {"id": 1}
+    original = OPEN.replace(hour=14, minute=29)
+    new = original + 2 * MINUTE
+    assert schedule_snapshot(profile, original, "14:29", {}, user_scheduled=False)["analysis_horizons"]["long"]["status"] == "available"
+    horizons = schedule_snapshot(profile, new, "14:29", {}, user_scheduled=False)["analysis_horizons"]
+    assert horizons["short"]["status"] == "available" and horizons["long"]["status"] == "session_truncated"
+
+
 @pytest.fixture
 def shadow_db(tmp_path):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
     engine = create_engine(f"sqlite:///{(tmp_path / 'pr145b.db').as_posix()}")
-    for model in (CompanyEvent, QuantABObservation, KisGptShadowObservation, KisGptShadowRequest):
+    for model in (AutomationSchedulerSlot, CompanyEvent, QuantABObservation, KisGptShadowObservation, KisGptShadowRequest):
         model.__table__.create(engine)
     yield engine, sessionmaker(bind=engine)
     engine.dispose()
@@ -259,6 +381,47 @@ class FakeKisClient:
 
     def execution_strength(self, *args):
         return None, 0
+
+
+def test_current_minutes_reuse_later_reads_without_rewriting_earlier_snapshots():
+    from app.config import get_settings
+
+    first, second, *_ = minute_rows(OPEN, [100])
+    worker = KisGptShadowWorker(get_settings(), market_data_factory=FakeKisClient)
+    try:
+        early = OPEN + timedelta(minutes=2, seconds=10)
+        late = OPEN + timedelta(minutes=2, seconds=30)
+        partial = {**first, "available_at": (OPEN + timedelta(seconds=59)).isoformat()}
+        verified = {**second, "available_at": early.isoformat()}
+        revisited = {**second, "close": 100.05, "available_at": late.isoformat()}
+        first_read = worker._reuse_current_minutes({"symbol": "005930", "minute": [partial, verified]}, OPEN, early, early)
+        _, initial = session_minute_coverage(first_read, OPEN, early)
+        assert initial["current_session_missing_minutes"] == 1
+        later_read = worker._reuse_current_minutes({"symbol": "005930", "minute": [revisited]}, OPEN, late, late)
+        _, later = session_minute_coverage(later_read, OPEN, late)
+        assert later["current_session_conflicting_duplicates"] == 1
+        replay = worker._reuse_current_minutes({"symbol": "005930", "minute": []}, OPEN, early, None)
+        assert session_minute_coverage(replay, OPEN, early)[1] == initial
+    finally:
+        worker.close()
+
+
+def test_position_only_slot_status_is_scoped_and_creates_no_shadow_observation(shadow_db):
+    _, sessions = shadow_db
+    scheduled = OPEN.replace(hour=11, minute=30).astimezone(UTC)
+    with sessions() as db:
+        db.add(AutomationSchedulerSlot(
+            slot_key="user-2:kis:2026-12-02:11:30", account_key="user-2", provider="kis",
+            profile_id=8, scheduled_at=scheduled, started_at=scheduled, finished_at=scheduled,
+            status="HOLD", reason="no_exit_condition",
+            result_json=json.dumps({"shadow_analysis_status": "position_management_only"}),
+        ))
+        db.commit()
+        now = scheduled.astimezone(KST) + MINUTE
+        assert latest_shadow_slot_status(db, 8, "user-2", now=now) == "position_management_only"
+        assert latest_shadow_slot_status(db, 8, "admin", now=now) is None
+        assert latest_shadow_slot_status(db, 5, "user-2", now=now) is None
+        assert latest_shadow_results(db, 8, 2)["items"] == []
 
 
 @pytest.mark.parametrize("qualifies,gpt_score,final_gate", [(False, 80, False), (True, 59.99, False), (True, 60, True)])
