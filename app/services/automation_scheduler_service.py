@@ -581,6 +581,10 @@ class AutomationSchedulerService(SchedulerService):
         self._task_supervisor.launch('exit-retries',
             lambda: self._dispatch_due_position_exit_retries(now, asynchronous=False), timeout=120)
         self._task_supervisor.launch('position-monitor', lambda: self._run_position_exit_monitor_once(now), timeout=120)
+        if 8 <= now.hour < 9 and now.weekday() < 5:
+            from app.services.kis_gpt_shadow_service import shadow_worker
+            if (worker := shadow_worker()) is not None:
+                worker.prefetch_premarket(now, SessionLocal)
         day_key = now.date().isoformat()
         regime_key = f'{day_key}:KR:market_regime:08:00'
         if market_regime_scheduler_due(now) and regime_key not in self._slot_runs:

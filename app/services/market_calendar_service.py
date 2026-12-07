@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -12,6 +13,24 @@ from app.config import get_settings
 
 class MarketCalendarError(ValueError):
     """Raised when market holiday calendar config is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class KrxHistorySession:
+    regular_open: datetime
+    continuous_start: datetime
+    continuous_end: datetime
+    auction_start: datetime
+    auction_end: datetime
+    official_close: datetime
+    interruptions: tuple[tuple[datetime, datetime], ...] = ()
+
+    @property
+    def continuous_segments(self):
+        return tuple(zip(
+            (self.continuous_start, *(end for _, end in self.interruptions)),
+            (*(start for start, _ in self.interruptions), self.continuous_end),
+        ))
 
 
 class MarketCalendarService:
@@ -66,6 +85,48 @@ class MarketCalendarService:
             if holiday["date"] == target_date.isoformat() and holiday["full_day"]:
                 return holiday
         return None
+
+    def krx_history_sessions_before(self, day: date, limit: int) -> list[KrxHistorySession]:
+        """Resolve dated exchange phases for historical candles only."""
+        raw = self._load_config()["markets"]["KR"]
+        holidays = {date.fromisoformat(str(row["date"])) for row in raw.get("holidays") or []
+                    if row.get("full_day") is not False}
+        exceptions = {date.fromisoformat(str(row["date"])): row
+                      for row in raw.get("history_session_overrides") or []}
+        unspecified = {date.fromisoformat(str(row["date"])) for row in raw.get("early_closes") or []}
+        unspecified.update(date.fromisoformat(str(row["date"])) for row in raw.get("holidays") or []
+                           if row.get("full_day") is False)
+        zone = ZoneInfo(raw["timezone"])
+        normal = ("09:00", "09:00", "15:20", "15:20", "15:30", "15:30")
+        fields = ("regular_open", "continuous_start", "continuous_end", "auction_start", "auction_end", "official_close")
+        sessions = []
+        for offset in range(1, 25):
+            target = day - timedelta(days=offset)
+            if target.weekday() >= 5 or target in holidays:
+                continue
+            override = exceptions.get(target)
+            # An exceptional date without phase evidence breaks the contiguous
+            # series. An explicitly declared full closure is handled above.
+            if target in unspecified and override is None:
+                break
+
+            def at(value):
+                clock = time.fromisoformat(value)
+                if clock.second or clock.microsecond or clock.tzinfo:
+                    raise MarketCalendarError(f"KRX history boundaries must be local minutes on {target}.")
+                return datetime.combine(target, clock, zone)
+
+            boundaries = tuple(at(override[key]) for key in fields) if override is not None else tuple(map(at, normal))
+            interruptions = tuple((at(start), at(end)) for start, end in (override or {}).get("interruptions", ()))
+            opened, start, end, auction_start, auction_end, close = boundaries
+            halted = [point for interval in interruptions for point in interval]
+            if (not opened <= start < end <= auction_start <= auction_end <= close
+                    or any(a >= b for a, b in zip((start, *halted), (*halted, end)))):
+                raise MarketCalendarError(f"Invalid KRX history phases on {target}.")
+            sessions.append(KrxHistorySession(*boundaries, interruptions))
+            if len(sessions) == limit:
+                break
+        return sessions
 
     def is_holiday(self, market: str, value: datetime | date) -> bool:
         return self.get_holiday(market, value) is not None

@@ -46,6 +46,7 @@ class CV3ShadowResult extends StatelessWidget {
     'missing_conflicting_or_stale_session_minutes': '당일 분봉 누락·충돌·지연',
     'insufficient_current_session_structure': '장중 반전 확인 자료 부족',
     'historical_price_basis_mismatch': '과거 가격 기준 불일치',
+    'unverified_closing_auction_gap': '종가 단일가 체결가 확인 필요',
     'effective_sl_tp_unavailable': '유효 손절·익절 설정 없음',
     'stale_or_future_quote': '시세 시각 검증 실패',
     'unverified_quote_timestamp': '거래소 시세 시각 미확인',
@@ -86,6 +87,75 @@ class CV3ShadowResult extends StatelessWidget {
   String _number(Object? value) =>
       value is num ? value.toStringAsFixed(2) : '—';
 
+  static const historyStatuses = {
+    'verified': '검증 완료',
+    'incomplete_pagination': '추가 페이지 대기',
+    'gap_repair_available': '누락 구간 확인 대기',
+    'missing_continuous_intervals': '연속매매 분봉 누락',
+    'invalid_session_rows': '분봉 오류',
+    'pagination_stalled': '페이지 진행 중단',
+    'provider_unavailable': '시세 조회 실패',
+  };
+
+  String _minute(Object? value) {
+    if (value is! String || value.length < 16) return '–';
+    return value.substring(11, 16);
+  }
+
+  Iterable<Widget> _historyDetails() sync* {
+    final readiness = row['historical_readiness'];
+    final target = row['historical_30m_target'];
+    final count = row['historical_30m_count'];
+    final sessions = row['historical_session_count'];
+    if (sessions is num && target is num && count is num) {
+      yield Text('연속 검증 거래일 $sessions일 · 목표 $count / $target개');
+    }
+    if (readiness is! Map) return;
+    final budget = readiness['daily_request_budget'];
+    if (budget is Map && budget['limit'] is num) {
+      yield Text('일일 조회 ${budget['used'] ?? '–'} / ${budget['limit']}회');
+    }
+    final failure = readiness['last_prefetch_failure'];
+    if (failure is Map) {
+      final code = failure['reason'];
+      yield Text('최근 과거 분봉 오류 ${failure['date']} · '
+          '${historyStatuses[code] ?? code}');
+    }
+    final historySessions = readiness['sessions'];
+    if (historySessions is! List || historySessions.isEmpty) return;
+    yield ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: Text('과거 분봉 검증 내역 (${readiness['verified_sessions']}일 완료)'),
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final session in historySessions.whereType<Map>())
+          _historySession(session),
+      ],
+    );
+  }
+
+  Widget _historySession(Map session) {
+    final missing = session['missing_intervals'];
+    final cursor = session['next_cursor'];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Text([
+        "${session['date']} · ${historyStatuses[session['status']] ?? session['status']}",
+        "연속매매 ${session['received_minutes']} / ${session['expected_minutes']}개 · "
+            "종가 단일가 ${session['auction_excluded_minutes']}분 제외 "
+            "(수신 ${session['auction_rows']}개)",
+        "페이지 ${session['pages']} · 30분봉 ${session['completed_30m']}개"
+            "${cursor is String && session['status'] == 'incomplete_pagination' ? ' · 커서 ${_minute(cursor)}' : ''}",
+        if (missing is List && missing.isNotEmpty)
+          '누락 ${missing.whereType<List>().where((range) => range.length == 2).map((range) {
+            final from = _minute(range[0]);
+            final to = _minute(range[1]);
+            return from == to ? from : '$from–$to';
+          }).join(', ')}',
+      ].join('\n')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     String score(String key) => _number(row[key]);
@@ -110,10 +180,12 @@ class CV3ShadowResult extends StatelessWidget {
         : null;
     final status = row['gpt_v2_status'] == 'unavailable'
         ? switch (primary) {
-            'insufficient_historical_macd_warmup' => historyLabel ?? '과거 분봉 준비 중',
-            'missing_conflicting_or_stale_session_minutes' => missing is num && missing > 0
-                ? '당일 분봉 누락 $missing개'
-                : reasons[primary],
+            'insufficient_historical_macd_warmup' =>
+              historyLabel ?? '과거 분봉 준비 중',
+            'missing_conflicting_or_stale_session_minutes' =>
+              missing is num && missing > 0
+                  ? '당일 분봉 누락 $missing개'
+                  : reasons[primary],
             _ => reasons[primary],
           }
         : statuses[row['gpt_v2_status']];
@@ -138,6 +210,7 @@ class CV3ShadowResult extends StatelessWidget {
             '추격 위험 ${score('chase_risk_c_v3')} · 손절 적합성 ${score('stop_loss_fit_score_c_v3')}'),
         Text('데이터 $quality · C V3 기준 ${passed ? '통과' : '미통과'}'),
         if (historyLabel != null) Text(historyLabel),
+        ..._historyDetails(),
         if (row['current_session_expected_minutes'] is num &&
             row['current_session_received_minutes'] is num)
           Text('당일 분봉 ${row['current_session_received_minutes']} / '

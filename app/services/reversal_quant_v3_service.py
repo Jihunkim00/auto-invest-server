@@ -5,9 +5,11 @@ from app.services.kis_stop_loss_aware_feature_service import MINUTE, minute_bars
 
 C_SCORE_VERSION = "c-sl-reversal-v3"
 FORMULA_VERSION = "c-v3.0"
+INPUT_VERSION = "c-v3-inputs.2"
+HISTORY_SEMANTICS = "krx-continuous-minute-open-v2"
 MIN_HISTORY = 60
 TARGET_HISTORY = 100
-HISTORY_SESSIONS = 8
+HISTORY_SESSIONS = 9
 MIN_SCORE = 65
 HIGH_RISK = 65
 ELIGIBLE_STAGES = frozenset({"reversal_forming", "reversal_confirmed"})
@@ -52,6 +54,7 @@ def _atr(bars):
 def c_v3_fields(*reasons):
     return {
         "c_score_version": C_SCORE_VERSION, "c_formula_version": FORMULA_VERSION,
+        "c_input_version": INPUT_VERSION, "historical_data_semantics": HISTORY_SEMANTICS,
         **dict.fromkeys(("reversal_score_c_v3", "downtrend_continuation_risk_c_v3", "chase_risk_c_v3",
                          "stop_loss_fit_score_c_v3", "confidence_c_v3", "c_v3_components")),
         "reversal_stage_c_v3": "insufficient_data", "data_quality_c_v3": "unavailable",
@@ -96,12 +99,79 @@ def _frames(minutes, size):
     return result
 
 
-def historical_frames(raw, opened, closed):
-    minutes = _session_minutes(raw, opened, closed)
-    if minutes is None:
-        return None
-    return {"date": opened.date().isoformat(), "close": minutes[-1]["close"],
-            **{size: _frames(minutes, size) for size in (5, 10, 30, 60)}}
+def inspect_historical_session(raw, session, acquired_at):
+    """Verify every continuous interval and retain the evidence for exclusions."""
+    segments = [[start + index * MINUTE for index in range((end - start) // MINUTE)]
+                for start, end in session.continuous_segments]
+    expected = {at for segment in segments for at in segment}
+    date = session.regular_open.date().isoformat()
+    bars, auction = {}, {}
+    conflicts, invalid, interrupted, other_phases = set(), set(), set(), set()
+    for row in raw:
+        at = timestamp(row.get("timestamp"))
+        available = timestamp(row.get("available_at")) if "available_at" in row else acquired_at
+        reason = row.get("provider_error")
+        source_dates = (row.get("session_date", date), row.get("source_session_date", date))
+        if not reason and (not at or at.second or at.microsecond or not available):
+            reason = "invalid_minute_timestamp"
+        if not reason and (at.date().isoformat() != date or
+                           any(str(value).replace("-", "") != date.replace("-", "") for value in source_dates)):
+            reason = "incorrect_trading_date"
+        if not reason and "source_time" in row and str(row["source_time"]).replace(":", "") != at.strftime("%H%M%S"):
+            reason = "inconsistent_source_time"
+        if not reason and (available > acquired_at or at + MINUTE > available):
+            reason = "future_or_incomplete_minute"
+        if not reason:
+            volume = number(row.get("volume"))
+            bar = minute_bars((row,), at, at + MINUTE).get(at) if volume is not None and volume >= 0 else None
+            if bar is None:
+                reason = "invalid_minute_ohlcv"
+        if reason:
+            invalid.add((str(row.get("timestamp")), reason))
+            continue
+        if at in expected:
+            if at in bars and bars[at] != bar:
+                conflicts.add(at)
+            bars[at] = bar
+        elif session.auction_start <= at <= session.auction_end:
+            verified = (row.get("price_source") == "krx_closing_auction_execution"
+                        and at == session.auction_end and volume > 0
+                        and bar["open"] == bar["high"] == bar["low"] == bar["close"])
+            if at in auction and auction[at][0] != bar:
+                conflicts.add(at)
+            auction[at] = (bar, verified or (at in auction and auction[at][1]))
+        elif any(start <= at < end for start, end in session.interruptions):
+            interrupted.add(at)
+        elif session.regular_open <= at < session.continuous_start or session.continuous_end <= at <= session.official_close:
+            other_phases.add(at)
+        else:
+            invalid.add((at.isoformat(), "outside_historical_session"))
+
+    missing = sorted(expected - bars.keys())
+    ranges = []
+    for at in missing:
+        if ranges and at == ranges[-1][1] + MINUTE:
+            ranges[-1][1] = at
+        else:
+            ranges.append([at, at])
+    coverage = {
+        "expected_minutes": len(expected), "received_minutes": len(bars), "missing_minutes": len(missing),
+        "missing_intervals": [[a.isoformat(), b.isoformat()] for a, b in ranges],
+        "conflicting_duplicates": [at.isoformat() for at in sorted(conflicts)],
+        "invalid_rows": [list(item) for item in sorted(invalid)],
+        "auction_excluded_minutes": (session.auction_end - session.auction_start) // MINUTE,
+        "auction_rows": len(auction), "interruption_rows_excluded": len(interrupted),
+        "other_noncontinuous_rows_excluded": len(other_phases),
+    }
+    if missing or conflicts or invalid:
+        return None, coverage
+    official_auction = auction.get(session.auction_end)
+    auction_close = official_auction[0] if official_auction and official_auction[1] else None
+    return {
+        "date": date, "close": bars[max(expected)]["close"], "auction_close": auction_close,
+        **{size: [frame for segment in segments for frame in _frames([bars[at] for at in segment], size)]
+           for size in (5, 10, 30, 60)},
+    }, coverage
 
 
 def _daily_basis(daily, decision, history):
@@ -111,13 +181,24 @@ def _daily_basis(daily, decision, history):
         close = number(bar.get("close"))
         if day and day.date() < decision.date() and close and close > 0:
             if day.date().isoformat() in dated and dated[day.date().isoformat()] != close:
-                return None, "conflicting_daily_prices"
+                return None, "conflicting_daily_prices", []
             dated[day.date().isoformat()] = close
     if len(dated) < 24:
-        return None, "insufficient_completed_daily_history"
-    if any(row["date"] not in dated or abs(row["close"] / dated[row["date"]] - 1) > .03 for row in history):
-        return None, "historical_price_basis_mismatch"
-    return [dated[day] for day in sorted(dated)], None
+        return None, "insufficient_completed_daily_history", []
+    checks = []
+    for row in history:
+        daily_close = dated.get(row["date"])
+        auction = row.get("auction_close")
+        reference = "verified_closing_auction" if auction else "last_continuous_minute"
+        price = auction["close"] if auction else row["close"]
+        difference = abs(price / daily_close - 1) if daily_close else None
+        checks.append({"date": row["date"], "reference": reference, "reference_close": price,
+                       "daily_close": daily_close, "relative_difference": difference})
+        if difference is None or (auction and difference > .03):
+            return None, "historical_price_basis_mismatch", checks
+        if difference > .03:
+            return None, "unverified_closing_auction_gap", checks
+    return [dated[day] for day in sorted(dated)], None, checks
 
 
 def _pivot_indexes(bars, field, *, lower):
@@ -305,7 +386,8 @@ class ReversalQuantV3Service:
                     **{f"current_{m}m": len(rows) for m, rows in current.items()}}
         if coverage["historical_30m"] < MIN_HISTORY:
             return {**c_v3_fields("insufficient_historical_macd_warmup"), "c_v3_coverage": coverage}
-        closes, issue = _daily_basis(daily, decision, history)
+        closes, issue, basis = _daily_basis(daily, decision, history)
+        coverage["historical_price_basis"] = basis
         if issue:
             return {**c_v3_fields(issue), "c_v3_coverage": coverage}
         history_frames = {size: [b for session in history for b in session[size]] for size in current}

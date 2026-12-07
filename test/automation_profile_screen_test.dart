@@ -97,7 +97,7 @@ class _ProfileClient extends http.BaseClient {
 void main() {
   testWidgets('Schedule displays server GPT models, budget and estimated usage',
       (tester) async {
-    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.physicalSize = const Size(800, 3200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final client = _ProfileClient();
@@ -129,6 +129,33 @@ void main() {
           'primary_failure_reason': 'stale_or_future_quote',
           'historical_30m_count': 39,
           'historical_30m_required': 60,
+          'historical_30m_target': 100,
+          'historical_session_count': 3,
+          'historical_readiness': {
+            'verified_sessions': 3,
+            'daily_request_budget': {'used': 42, 'limit': 160},
+            'last_prefetch_failure': {
+              'date': '2026-12-04',
+              'reason': 'provider_unavailable',
+            },
+            'sessions': [
+              {
+                'date': '2026-12-04',
+                'status': 'incomplete_pagination',
+                'pages': 2,
+                'completed_30m': 0,
+                'next_cursor': '2026-12-04T11:18:00+09:00',
+                'received_minutes': 240,
+                'expected_minutes': 380,
+                'auction_excluded_minutes': 10,
+                'auction_rows': 0,
+                'missing_intervals': [
+                  ['2026-12-04T09:00:00+09:00', '2026-12-04T11:18:00+09:00'],
+                  ['2026-12-04T12:36:00+09:00', '2026-12-04T12:36:00+09:00'],
+                ],
+              },
+            ],
+          },
           'current_session_expected_minutes': 120,
           'current_session_received_minutes': 118,
           'current_session_missing_minutes': 2,
@@ -170,6 +197,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('시세 시각 검증 실패'), findsWidgets);
     expect(find.text('과거 분봉 준비 중 39 / 60개'), findsOneWidget);
+    expect(find.text('연속 검증 거래일 3일 · 목표 39 / 100개'), findsOneWidget);
+    expect(find.text('일일 조회 42 / 160회'), findsOneWidget);
+    expect(find.text('최근 과거 분봉 오류 2026-12-04 · 시세 조회 실패'), findsOneWidget);
+    final coverage = find.text('과거 분봉 검증 내역 (3일 완료)');
+    final coverageTile =
+        find.ancestor(of: coverage, matching: find.byType(ListTile)).first;
+    await tester.ensureVisible(coverageTile);
+    await tester.pumpAndSettle();
+    await tester.tap(coverageTile);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('연속매매 240 / 380개 · 종가 단일가 10분 제외'),
+        findsOneWidget);
+    expect(find.textContaining('페이지 2 · 30분봉 0개 · 커서 11:18'), findsOneWidget);
+    expect(find.textContaining('누락 09:00–11:18, 12:36'), findsOneWidget);
     expect(find.text('당일 분봉 118 / 120개'), findsOneWidget);
     final history = find.text('이전 C V2 분석 기록');
     await tester.ensureVisible(history);

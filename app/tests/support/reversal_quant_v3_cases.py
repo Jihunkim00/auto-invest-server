@@ -3,7 +3,7 @@ from math import sin
 
 from app.services.kis_reversal_history_cache import prior_sessions
 from app.services.kis_stop_loss_aware_feature_service import KST, MINUTE
-from app.services.reversal_quant_v3_service import ReversalQuantV3Service, historical_frames
+from app.services.reversal_quant_v3_service import ReversalQuantV3Service, inspect_historical_session
 
 OPEN = datetime(2026, 12, 2, 9, tzinfo=KST)
 CLOSE = OPEN.replace(hour=15, minute=30)
@@ -33,11 +33,13 @@ def minute_rows(opened, five_closes, *, wick=.14, selling_volume=1):
 def scoring_inputs(closes=CONFIRMED, *, selling_volume=1):
     daily = [(OPEN - timedelta(days=i), 99.4 + .15 * sin(i / 2)) for i in range(45, 0, -1)]
     history = []
-    for start, end in reversed(prior_sessions(OPEN.date())):
-        day_close = next(value for day, value in daily if day.date() == start.date())
-        groups = int((end - start) / MINUTE) // 5
-        raw = minute_rows(start, [day_close + .09 * sin(i / 4) for i in range(groups)])
-        history.append(historical_frames(raw, start, end))
+    for session in reversed(prior_sessions(OPEN.date())):
+        day_close = next(value for day, value in daily if day.date() == session.regular_open.date())
+        raw = []
+        for start, end in session.continuous_segments:
+            groups = (end - start) // (5 * MINUTE)
+            raw.extend(minute_rows(start, [day_close + .09 * sin(i / 4) for i in range(groups)]))
+        history.append(inspect_historical_session(raw, session, OPEN)[0])
     decision = OPEN + len(closes) * 5 * MINUTE
     return dict(
         raw_minute=minute_rows(OPEN, closes, selling_volume=selling_volume),

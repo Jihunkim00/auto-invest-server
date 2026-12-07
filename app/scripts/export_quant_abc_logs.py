@@ -42,6 +42,7 @@ C_V3_COLUMNS = (
     "all_detected_data_issues", "historical_session_count", "historical_30m_count", "historical_30m_required",
     "historical_30m_target", "current_session_expected_minutes", "current_session_received_minutes",
     "current_session_missing_minutes", "current_session_conflicting_duplicates", "daily_bar_count",
+    "c_input_version", "historical_data_semantics", "historical_readiness",
 )
 FRONT_COLUMNS = (
     "observed_at", "decision_slot", "run_key", "experiment_cohort_key",

@@ -125,13 +125,38 @@ class KisShadowMarketData:
             "FID_INPUT_HOUR_1": cursor.strftime("%H%M%S"),
             "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "",
         }, deadline, allow_continuation=True)
-        rows = (payload or {}).get("output2")
-        if not isinstance(rows, list) or len(rows) > 120:
+        if payload is None:
             return None, count
-        # Normalize each row separately so conflicting duplicate bars remain detectable.
-        normalized = [bar for row in rows if isinstance(row, dict) and row.get("cntg_vol") not in ("", None)
-                      for bar in normalize_domestic_intraday_bars(symbol, [row], trading_date=trading_date)
-                      if bar["session_date"] == trading_date.isoformat() and timestamp(bar["timestamp"]) <= cursor]
+        rows = payload.get("output2")
+        if not isinstance(rows, list) or len(rows) > 120:
+            return [{"provider_error": "invalid_provider_page"}], count
+        # Keep bad wire rows as evidence. Dropping them can make a different
+        # valid row at the same label hide a provider-data integrity problem.
+        normalized = []
+        for row in rows:
+            if not isinstance(row, dict):
+                normalized.append({"provider_error": "invalid_provider_row"})
+                continue
+            source_date, source_time = str(row.get("stck_bsop_date")), str(row.get("stck_cntg_hour"))
+            at = timestamp(f"{source_date[:4]}-{source_date[4:6]}-{source_date[6:]}T"
+                           f"{source_time[:2]}:{source_time[2:4]}:{source_time[4:]}")
+            error = None
+            if not re.fullmatch(r"[0-9]{8}", source_date) or not at or not re.fullmatch(r"[0-9]{6}", source_time):
+                error = "invalid_provider_timestamp"
+            elif at.date() != trading_date:
+                error = "incorrect_trading_date"
+            elif at > cursor:
+                error = "timestamp_after_requested_cursor"
+            elif (volume := number(row.get("cntg_vol"))) is None or volume < 0:
+                error = "invalid_interval_volume"
+            else:
+                bars = normalize_domestic_intraday_bars(symbol, [row], trading_date=trading_date)
+                if bars and all(number(bars[0][field]) is not None for field in ("open", "high", "low", "close")):
+                    normalized.extend(bars)
+                    continue
+                error = "invalid_minute_ohlcv"
+            normalized.append({"timestamp": at.isoformat() if at else None, "provider_error": error,
+                               "source_session_date": source_date, "source_time": source_time})
         return normalized, count
 
     def sector(self, code, decision, deadline):

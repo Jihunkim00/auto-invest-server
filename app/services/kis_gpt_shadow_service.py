@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time as wall_time, timedelta
 from functools import partial
 
 from openai import APIError, APIStatusError, APITimeoutError, OpenAI
@@ -347,6 +347,7 @@ def _base(snapshot, schedule, item, settings):
                          "shadow_eligible", "shadow_rank", "shadow_final_score")),
         "corporate_events": [], "data_quality": "unavailable", "missing_inputs": [],
         "historical_30m_required": MIN_HISTORY, "historical_30m_target": TARGET_HISTORY,
+        "historical_readiness": None,
         "strict_match_eligible": False,
         **dict.fromkeys(("primary_failure_reason", "all_detected_data_issues", "historical_session_count",
                          "historical_30m_count", "daily_bar_count", *CURRENT_COVERAGE)),
@@ -380,6 +381,7 @@ class KisGptShadowWorker:
         self.cache = {}
         self.current_minutes = {}
         self.disclosures = {}
+        self._premarket_day = None
         self.history = KisReversalHistoryCache(history_path, daily_budget=settings.kis_gpt_shadow_history_daily_requests)
 
     def close(self):
@@ -433,12 +435,49 @@ class KisGptShadowWorker:
     def _warm_history(self, sessions, symbols, day):
         try:
             market = self.market_data_factory(self.settings, sessions, self.kis_capacity)
-            calls = self.history.warm(market, symbols, day, closed=lambda: self.closed)
-            if calls:
-                logger.info("C V3 history warm-up trading_date=%s symbol_count=%s kis_request_count=%s",
-                            day, len(symbols), calls)
+            self._prepare_history(market, sessions, symbols, day)
         except Exception as exc:
             logger.warning("C V3 history warm-up failed error_type=%s", type(exc).__name__)
+
+    @staticmethod
+    def _prior_top_five(sessions, day):
+        # Quant ABC records actual A rankings from scheduled runs. Only the
+        # public symbols are reused. Account-specific evidence stays scoped.
+        row = QuantABObservation
+        start = datetime.combine(day, wall_time.min, tzinfo=KST)
+        actual = and_(row.provider == "kis", row.market == "KR", row.authoritative_variant == "A",
+                      row.trigger_source.in_(("automation_scheduler", "user_scheduler")),
+                      row.a_rank.between(1, 5), row.observed_at < start, row.observed_at >= start - timedelta(days=7))
+        latest = select(row.run_key).where(actual).order_by(row.observed_at.desc(), row.id.desc()).limit(1)
+        with sessions() as db:
+            return tuple(db.scalars(select(row.symbol).where(actual, row.run_key == latest.scalar_subquery())
+                                    .order_by(row.a_rank).limit(5)))
+
+    def _prepare_history(self, market, sessions, symbols, day):
+        priority = self._prior_top_five(sessions, day)
+        calls = self.history.warm(market, symbols, day, closed=lambda: self.closed, priority=priority)
+        if calls:
+            logger.info("C V3 history warm-up trading_date=%s symbol_count=%s kis_request_count=%s",
+                        day, len(set(symbols) | set(priority)), calls)
+
+    def prefetch_premarket(self, now, sessions):
+        if self.closed or not self.settings.kis_enabled or not 8 <= now.hour < 9 or now.weekday() >= 5:
+            return
+        day = now.date()
+        with self.lock:
+            if self._premarket_day == day:
+                return
+            task = self._submit_bounded(self.prefetch, self.prefetch_capacity,
+                                        partial(self._premarket, sessions, day))
+            if task is not None:
+                self._premarket_day = day
+
+    def _premarket(self, sessions, day):
+        try:
+            if MarketCalendarService().is_trading_day("KR", day):
+                self._warm_history(sessions, (), day)
+        except Exception as exc:
+            logger.warning("C V3 premarket history failed error_type=%s", type(exc).__name__)
 
     def _done(self, run_key):
         with self.lock:
@@ -484,12 +523,17 @@ class KisGptShadowWorker:
             return
         if bind.dialect.name == "sqlite" and bind.url.database in (None, "", ":memory:"):
             return
-        market = self.market_data_factory(self.settings, sessionmaker(bind=bind), self.kis_capacity)
+        sessions = sessionmaker(bind=bind)
+        market = self.market_data_factory(self.settings, sessions, self.kis_capacity)
         selected = tuple(symbols[:5])
         self._submit_bounded(self.prefetch, self.prefetch_capacity,
-                             partial(self._prefetch, market, selected, analysis_date))
+                             partial(self._prefetch, market, sessions, selected, analysis_date))
 
-    def _prefetch(self, market, symbols, analysis_date):
+    def _prefetch(self, market, sessions, symbols, analysis_date):
+        try:
+            self._prepare_history(market, sessions, symbols, analysis_date)
+        except Exception as exc:
+            logger.warning("C V3 watchlist warm-up failed error_type=%s", type(exc).__name__)
         ttl = min(86400, max(60, self.settings.kis_gpt_shadow_calendar_ttl_seconds))
         spacing = max(2.0, 2 * self.settings.kis_read_only_min_interval_seconds)
         start, end = analysis_date - timedelta(days=7), analysis_date + timedelta(days=30)
@@ -503,10 +547,6 @@ class KisGptShadowWorker:
             future, _ = self._fetch("dividend", (symbol, analysis_date), ttl,
                                     partial(market.dividend, symbol, start, end, deadline))
             self._input(future, deadline)
-        calls = self.history.warm(market, symbols, analysis_date, closed=lambda: self.closed)
-        if calls:
-            logger.info("C V3 watchlist warm-up trading_date=%s symbol_count=%s kis_request_count=%s",
-                        analysis_date, len(symbols), calls)
 
     @staticmethod
     def _input(future, deadline):
@@ -634,7 +674,7 @@ class KisGptShadowWorker:
         minute_received = timestamp(item.get("minute_received_at"))
         daily_after = bool(daily_received and daily_received > decision)
         minute_after = bool(minute_received and minute_received > decision)
-        history = self.history.get(symbol, decision)
+        history, readiness = self.history.read(symbol, decision)
         historical_count = sum(len(session[30]) for session in history) if history is not None else None
         raw_minute = []
         candles, coverage = {}, {}
@@ -651,6 +691,7 @@ class KisGptShadowWorker:
         result.update(
             historical_session_count=len(history) if history is not None else None,
             historical_30m_count=historical_count,
+            historical_readiness=readiness,
             daily_bar_count=len(daily_dates) if daily_dates is not None else None,
             **{key: coverage.get(key) for key in CURRENT_COVERAGE},
         )

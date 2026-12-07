@@ -99,6 +99,7 @@ def test_completed_session_vwap_reclaim_retention_failed_reclaim_and_selling_pre
     ("stale_quote", "stale_or_future_quote"),
     ("future_quote", "stale_or_future_quote"),
     ("bad_basis", "historical_price_basis_mismatch"),
+    ("auction_gap", "unverified_closing_auction_gap"),
     ("no_stop", "effective_sl_tp_unavailable"),
     ("outside", "outside_regular_session"),
     ("no_entry", "entry_reference_unavailable"),
@@ -122,6 +123,8 @@ def test_critical_missing_and_incompatible_evidence_stays_null(fault, reason):
     elif fault == "future_quote":
         inputs["quote_at"] += MINUTE
     elif fault == "bad_basis":
+        inputs["history"][-1]["auction_close"] = {"close": inputs["history"][-1]["close"] * 1.5}
+    elif fault == "auction_gap":
         inputs["history"][-1]["close"] *= 1.5
     elif fault == "no_stop":
         inputs["schedule"]["effective_stop_loss_pct"] = None
@@ -194,19 +197,19 @@ def test_sixty_bar_macd_warmup_converges_toward_long_reference(trend):
 
 
 def test_history_uses_bounded_official_pages_and_reuses_complete_sessions(monkeypatch):
-    cache = KisReversalHistoryCache()
-    opened, closed = prior_sessions(OPEN.date())[0]
-    raw = minute_rows(opened, [100] * 78)
+    cache = KisReversalHistoryCache(clock=lambda: OPEN)
+    session = prior_sessions(OPEN.date())[0]
+    raw = minute_rows(session.continuous_start, [100] * 76)
     calls = []
     fake_market = SimpleNamespace(settings=SimpleNamespace(kis_read_only_min_interval_seconds=1))
     fake_market.history_page = lambda symbol, day, cursor, deadline: (
         calls.append((symbol, day, cursor)) or [row for row in raw if row["timestamp"] <= cursor.isoformat()][-120:], 1
     )
     monkeypatch.setattr("app.services.kis_reversal_history_cache.time.sleep", lambda seconds: None)
-    monkeypatch.setattr("app.services.kis_reversal_history_cache.prior_sessions", lambda day: [(opened, closed)])
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.prior_sessions", lambda day: [session])
     assert cache.warm(fake_market, ("005930",), OPEN.date(), closed=lambda: False) == 4
-    assert [cursor.strftime("%H:%M") for _, _, cursor in calls] == ["15:29", "13:29", "11:29", "09:29"]
-    assert len(cache.get("005930", OPEN.date())[0][30]) == 13
+    assert [cursor.strftime("%H:%M") for _, _, cursor in calls] == ["15:30", "13:19", "11:19", "09:19"]
+    assert len(cache.get("005930", OPEN.date())[0][30]) == 12
     assert cache.get("000660", OPEN.date()) == []
     assert cache.warm(fake_market, ("005930",), OPEN.date(), closed=lambda: False) == 0
 
@@ -226,7 +229,10 @@ def test_historical_page_uses_official_krx_date_cursor_and_interval_volume(monke
 
     monkeypatch.setattr(market, "_get", get)
     rows, count = market.history_page("005930", day, cursor, 100)
-    assert count == 1 and len(rows) == 1 and rows[0]["volume"] == 14
+    assert count == 1 and len(rows) == 3 and rows[0]["volume"] == 14
+    assert [row["provider_error"] for row in rows[1:]] == [
+        "timestamp_after_requested_cursor", "invalid_interval_volume",
+    ]
     path, tr_id, params, extra = calls[0]
     assert path.endswith("inquire-time-dailychartprice") and tr_id == "FHKST03010230"
     assert params["FID_INPUT_DATE_1"] == day.strftime("%Y%m%d") and params["FID_INPUT_HOUR_1"] == "090500"
@@ -239,10 +245,10 @@ def test_historical_page_uses_official_krx_date_cursor_and_interval_volume(monke
 
 def test_history_restart_resumes_pages_and_enforces_the_shared_daily_budget(tmp_path, monkeypatch):
     path = tmp_path / "market-history.sqlite3"
-    opened, closed = prior_sessions(OPEN.date())[0]
+    session = prior_sessions(OPEN.date())[0]
     monkeypatch.setattr("app.services.kis_reversal_history_cache.time.sleep", lambda seconds: None)
-    monkeypatch.setattr("app.services.kis_reversal_history_cache.prior_sessions", lambda day: [(opened, closed)])
-    raw = minute_rows(opened, [100] * 78)
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.prior_sessions", lambda day: [session])
+    raw = minute_rows(session.continuous_start, [100] * 76)
     calls = []
 
     def page(symbol, day, cursor, deadline):
@@ -256,8 +262,8 @@ def test_history_restart_resumes_pages_and_enforces_the_shared_daily_budget(tmp_
     assert cache().warm(market, ("005930",), OPEN.date(), closed=lambda: len(calls) == 2) == 2
     assert cache().get("005930", OPEN) == []
     assert cache().warm(market, ("005930", "005930"), OPEN.date(), closed=lambda: False) == 2
-    assert calls == ["15:29", "13:29", "11:29", "09:29"]
-    assert len(cache().get("005930", OPEN)[0][30]) == 13
+    assert calls == ["15:30", "13:19", "11:19", "09:19"]
+    assert len(cache().get("005930", OPEN)[0][30]) == 12
     assert cache().get("005930", OPEN - timedelta(seconds=1)) == []
     assert cache().warm(market, ("005930", "000660"), OPEN.date(), closed=lambda: False) == 0
     assert len(calls) == 4
@@ -447,7 +453,7 @@ def test_real_v3_gate_before_shadow_gpt_and_persistence(shadow_db, qualifies, gp
         return {"gpt_buy_score_v2": gpt_score}
 
     worker = KisGptShadowWorker(get_settings(), advisor=SimpleNamespace(analyze=advisor), market_data_factory=FakeKisClient)
-    worker.history.get = lambda *args: inputs["history"]
+    worker.history.read = lambda *args: (inputs["history"], None)
     started = time.perf_counter()
     snapshot = ShadowSnapshot("pr145b", now, started, started, json.dumps({
         "schedule": effective, "performance": {}, "market_context": {}, "market_regime": {},

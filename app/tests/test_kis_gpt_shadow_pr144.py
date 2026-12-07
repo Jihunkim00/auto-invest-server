@@ -236,8 +236,8 @@ def qualified_shadow_candidate(monkeypatch):
                 "reversal_stage_c_v3": "reversal_confirmed", "data_quality_c_v3": "partial"}
 
     monkeypatch.setattr(ReversalQuantV3Service, "score", qualifying_score)
-    monkeypatch.setattr("app.services.kis_reversal_history_cache.KisReversalHistoryCache.get",
-                        lambda *args: [{30: [None] * 60}])
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.KisReversalHistoryCache.read",
+                        lambda *args: ([{30: [None] * 60}], None))
 
 
 def _shared(run_key):

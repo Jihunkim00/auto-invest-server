@@ -160,6 +160,7 @@ class AutomationTodayDecisionService:
             'primary_failure_reason', 'all_detected_data_issues', 'quote_timestamp_source',
             'quote_age_seconds', 'quote_future_delta_seconds', 'historical_session_count',
             'historical_30m_count', 'historical_30m_required', 'historical_30m_target',
+            'historical_readiness', 'c_input_version', 'historical_data_semantics',
             'current_session_expected_minutes', 'current_session_received_minutes',
             'current_session_missing_minutes', 'current_session_conflicting_duplicates', 'daily_bar_count',
         )

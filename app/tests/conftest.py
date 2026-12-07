@@ -20,6 +20,7 @@ _TEST_DB_RUN_DIR = Path(
 ).resolve()
 _TEST_DB_PATH = _TEST_DB_RUN_DIR / "test_auto_invest.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
+os.environ["KIS_GPT_SHADOW_HISTORY_PATH"] = str(_TEST_DB_RUN_DIR / "test_kis_history.sqlite3")
 
 import pytest
 from sqlalchemy import create_engine
