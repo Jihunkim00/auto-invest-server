@@ -10,6 +10,7 @@ import 'package:auto_invest_dashboard/features/automation_profile/automation_pro
 
 class _ProfileClient extends http.BaseClient {
   final List<Map<String, dynamic>> writes = <Map<String, dynamic>>[];
+  final requestedPaths = <String>[];
   bool failGptSave = false;
   bool persistGptEdits = false;
   Map<String, dynamic>? gptShadowResponse;
@@ -42,6 +43,11 @@ class _ProfileClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requestedPaths.add(request.url.path);
+    final path = request.url.path.replaceFirst(
+      '/users/me/automation-profiles',
+      '/strategy-profiles',
+    );
     if (request is http.Request &&
         request.method != 'GET' &&
         request.body.isNotEmpty) {
@@ -60,7 +66,7 @@ class _ProfileClient extends http.BaseClient {
       }
       (profile['settings'] as Map)['gpt_analysis'] = writes.last['gpt_analysis'];
     }
-    if (request.url.path == '/strategy-profiles') {
+    if (path == '/strategy-profiles') {
       body = request.method == 'GET'
           ? {
               'profiles': [profile],
@@ -73,9 +79,9 @@ class _ProfileClient extends http.BaseClient {
           {'symbol': '005930', 'name': '삼성전자'}
         ]
       };
-    } else if (request.url.path == '/strategy-profiles/1/gpt-shadow') {
+    } else if (path == '/strategy-profiles/1/gpt-shadow') {
       body = gptShadowResponse ?? {'items': []};
-    } else if (request.url.path == '/strategy-profiles/1/capital-state') {
+    } else if (path == '/strategy-profiles/1/capital-state') {
       body = {
         'capital_state': {
           'initial_budget_krw': 500000,
@@ -95,6 +101,52 @@ class _ProfileClient extends http.BaseClient {
 }
 
 void main() {
+  testWidgets('Regular-user Schedule opens its scoped C V3 readiness',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 3200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final client = _ProfileClient()
+      ..gptShadowResponse = {
+        'items': [
+          {
+            'symbol': '012750',
+            'c_score_version': 'c-sl-reversal-v3',
+            'gpt_v2_status': 'unavailable',
+            'primary_failure_reason': 'insufficient_historical_macd_warmup',
+            'historical_30m_count': 24,
+            'historical_30m_required': 60,
+            'historical_readiness': {
+              'daily_request_budget': {'used': 42, 'limit': 160},
+            },
+          },
+        ],
+      };
+    await tester.pumpWidget(MaterialApp(
+      home: AutomationProfileScreen(
+        apiClient: ApiClient(client: client),
+        userScoped: true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('automation-profile-1')));
+    await tester.pumpAndSettle();
+    final results = find.byKey(const ValueKey('gpt-shadow-results-1'));
+    await tester.ensureVisible(results);
+    await tester.tap(results);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('012750 · C V3 섀도 전용'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('과거 분봉 준비 중 24 / 60개'), findsWidgets);
+    expect(find.text('일일 조회 42 / 160회'), findsOneWidget);
+    expect(client.requestedPaths,
+        contains('/users/me/automation-profiles/1/gpt-shadow'));
+    expect(client.requestedPaths,
+        isNot(contains('/strategy-profiles/1/gpt-shadow')));
+    expect(client.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Schedule displays server GPT models, budget and estimated usage',
       (tester) async {
     tester.view.physicalSize = const Size(800, 3200);

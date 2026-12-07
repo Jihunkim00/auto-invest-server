@@ -439,22 +439,25 @@ class _TodayDecisionSlot extends StatelessWidget {
               'Runtime Quant ${slot.runtimeQuantCandidateCount} · GPT ${slot.gptCompletedSymbols.length}/${slot.gptTargetSymbols.length} · Final #1 ${slot.finalSelectedSymbol ?? '-'}',
               style: const TextStyle(color: Colors.white54, fontSize: 11),
             ),
-            ExpansionTile(
-              key: ValueKey('home-ai-final-top5-${slot.schedulerSlot}'),
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: EdgeInsets.zero,
-              title: const Text(
-                '최종 Top5',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            Material(
+              type: MaterialType.transparency,
+              child: ExpansionTile(
+                key: ValueKey('home-ai-final-top5-${slot.schedulerSlot}'),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                title: const Text(
+                  '최종 Top5',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                children: [
+                  for (var i = 0; i < slot.finalRankedTop5.length; i++)
+                    _CandidateDetailRow(
+                      rank: i + 1,
+                      candidate: slot.finalRankedTop5[i],
+                      controller: controller,
+                    ),
+                ],
               ),
-              children: [
-                for (var i = 0; i < slot.finalRankedTop5.length; i++)
-                  _CandidateDetailRow(
-                    rank: i + 1,
-                    candidate: slot.finalRankedTop5[i],
-                    controller: controller,
-                  ),
-              ],
             ),
           ],
           if (slot.auditCandidates.isNotEmpty)

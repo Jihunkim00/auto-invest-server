@@ -346,6 +346,98 @@ void main() {
     controller.dispose();
   });
 
+  for (final userScoped in [false, true]) {
+    final account = userScoped ? 'regular-user' : 'admin';
+    testWidgets('$account Home slot tiles paint ink and expand on the glass cards',
+        (tester) async {
+      final controller = DashboardController(ApiClient(), autoload: false)
+        ..todayAiDecisionsLoaded = true
+        ..todayAiDecisions = AutomationTodayDecisions.fromJson({
+          'trade_date_kst': '2026-12-07',
+          'profile_id': userScoped ? 8 : 5,
+          'owner_user_id': userScoped ? 2 : 1,
+          'slots': [
+            for (final time in ['11:10', '12:20'])
+              {
+                'scheduler_slot': time,
+                'status': 'result',
+                'symbol': '012750',
+                'final_buy_score': 69.05,
+                'final_ranked_top5': [
+                  {
+                    'symbol': '012750',
+                    'name': 'S1',
+                    'gpt_buy_score': 60,
+                    'quant_score': 72.07,
+                    'final_entry_score': 69.05,
+                  },
+                ],
+              },
+          ],
+          'c_v3_shadow': [
+            {
+              'symbol': '012750',
+              'c_score_version': 'c-sl-reversal-v3',
+              'gpt_v2_status': 'unavailable',
+              'primary_failure_reason': 'insufficient_historical_macd_warmup',
+              'historical_session_count': 0,
+              'historical_30m_count': 0,
+              'historical_30m_required': 60,
+              'historical_30m_target': 100,
+              'historical_readiness': {
+                'daily_request_budget': {'used': 42, 'limit': 160},
+              },
+            },
+          ],
+        });
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.dark().copyWith(splashFactory: InkSplash.splashFactory),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: HomeLatestAiDecisionCard(
+              controller: controller,
+              userScoped: userScoped,
+            ),
+          ),
+        ),
+      ));
+      expect(tester.takeException(), isNull);
+
+      for (final time in ['11:10', '12:20']) {
+        final expansion = find.byKey(ValueKey('home-ai-final-top5-$time'));
+        final tile =
+            find.descendant(of: expansion, matching: find.byType(ListTile));
+        await tester.ensureVisible(tile);
+        final inkSurface =
+            tester.element(tile).findAncestorWidgetOfExactType<Material>()!;
+        expect(inkSurface.type, MaterialType.transparency);
+        final gesture = await tester.startGesture(tester.getCenter(tile));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.renderObject(find.byWidget(inkSurface)), paints..circle());
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+              of: expansion, matching: find.textContaining('GPT 60')),
+          findsOneWidget,
+        );
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.byKey(const ValueKey('home-c-v3-shadow')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('012750 · C V3 섀도 전용'));
+      await tester.pumpAndSettle();
+      expect(find.text('과거 분봉 준비 중 0 / 60개'), findsOneWidget);
+      expect(find.text('일일 조회 42 / 160회'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('analysis_complete quant hold is not shown as no result',
       (tester) async {
     final controller = DashboardController(ApiClient(), autoload: false)
