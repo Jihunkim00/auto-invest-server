@@ -42,6 +42,7 @@ class SnapshotRecoveryCoordinator:
         self.now = lambda: naive(service._now_utc())
         self.monotonic = service.monotonic_provider
         self.run = self.job = None
+        self.read_diagnostics = {}
 
     def pause(self, seconds):
         cancelled = (self.service.wait_provider(seconds) if self.service.wait_provider
@@ -157,14 +158,20 @@ class SnapshotRecoveryCoordinator:
         sources = {r['symbol']: r for r in universe}
         bad = {r.symbol for r in self.db.query(WatchlistSnapshotError).filter_by(run_id=parent_id, resolved=False)}
         retained = set()
+        expired = 0
         for item in self.db.query(WatchlistSnapshotItem).filter_by(run_id=parent_id).all():
             source = sources.get(item.symbol)
-            if source and item.symbol not in bad and source['market'] == item.market and self.valid_item(item):
+            if not source or item.symbol in bad or source['market'] != item.market:
+                continue
+            if self.valid_item(item):
                 self.db.add(WatchlistSnapshotItem(run_id=self.run.id, **{
                     field: getattr(item, field) for field in ('symbol', 'name', 'market', 'current_price',
                         'quant_buy_score', 'quant_sell_score', 'indicators_json', 'quant_reason', 'captured_at')}))
                 retained.add(item.symbol)
+            elif self.valid_item(item, check_age=False):
+                expired += 1
         self.db.commit()
+        self.read_diagnostics.update(retained_symbols=len(retained), expired_symbols=expired)
         return retained
 
     def process_item(self, source, market_data, budget):
@@ -231,7 +238,11 @@ class SnapshotRecoveryCoordinator:
             'root_run_id': self.job.root_run_id, 'status': self.job.status,
             'attempts': self.job.attempts, 'reason_code': self.job.reason_code,
             'next_retry_at': self.job.next_retry_at.isoformat() if self.job.next_retry_at else None,
-            'initial_read_calls': self.job.initial_read_calls, 'recovery_read_calls': self.job.recovery_read_calls}}
+            'initial_read_calls': self.job.initial_read_calls, 'recovery_read_calls': self.job.recovery_read_calls,
+            'initial_read_limit': INITIAL_MAX_READ_CALLS, 'recovery_read_limit': RECOVERY_MAX_READ_CALLS,
+            'recovery_reads_remaining': RECOVERY_MAX_READ_CALLS - self.job.recovery_read_calls,
+            'deadline_at': self.job.deadline_at.replace(tzinfo=UTC).isoformat(),
+            **self.read_diagnostics}}
 
     def refresh(self, *, gate_level, recovery_id=None):
         if not self.service._refresh_lock.acquire(blocking=False):
@@ -295,14 +306,18 @@ class SnapshotRecoveryCoordinator:
             self.db.commit()
             budget = SnapshotReadBudget(checkpoint=self.checkpoint, reserve=self.reserve_read,
                 wait=self.pause, monotonic=self.monotonic)
+            market_data = None
+            processed = 0
             try:
                 retained = self.reuse(parent_id, universe) if parent_id else set()
+                processed = len(retained)
                 client = self.service.client or self.service.client_factory(self.db)
                 market_data = self.service.market_data_service_factory(client)
                 with snapshot_read_budget(budget):
                     for source in universe:
                         if source['symbol'] not in retained:
                             self.process_item(source, market_data, budget)
+                            processed += 1
                     self.checkpoint()
             except Exception as exc:
                 self.db.rollback()
@@ -314,6 +329,13 @@ class SnapshotRecoveryCoordinator:
                 self.record_errors([error])
                 self.run.status, self.run.error_count = 'failed', max(1, self.run.error_count or 0)
             self.finish()
+            stats = getattr(market_data, 'stats', None)
+            self.read_diagnostics.update(
+                request_counts=dict(budget.requests), unprocessed_symbols=len(universe) - processed,
+                daily_cache_hits=(stats().get('daily_cache_hit_count') if callable(stats) else None),
+            )
+            logger.info("watchlist_snapshot_read_diagnostics run_id=%s recovery=%s",
+                        self.run.id, self.result()["recovery"])
             return self.result()
         finally:
             try:

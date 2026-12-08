@@ -9,6 +9,7 @@ import '../../../core/widgets/section_card.dart';
 import '../../../models/candidate.dart';
 import '../../../models/automation_today_decisions.dart';
 import 'kis_order_reconciliation_status.dart';
+import 'c_v3_shadow_result.dart';
 import '../../../models/log_items.dart';
 import '../../../models/watchlist_run_result.dart';
 import '../dashboard_controller.dart';
@@ -182,6 +183,17 @@ class _TodayDecisionSurface extends StatelessWidget {
                 style: const TextStyle(color: Colors.white60, fontSize: 12)),
           if (feed.orderReconciliation != null)
             KisOrderReconciliationStatus(status: feed.orderReconciliation!),
+          if (CV3ShadowResult.slotStatus(feed.shadowAnalysisStatus) case final status?)
+            Text(status),
+          if (feed.cV3Shadow.isNotEmpty)
+            ExpansionTile(
+              key: const ValueKey('home-c-v3-shadow'),
+              tilePadding: EdgeInsets.zero,
+              title: const Text('C V3 섀도 분석'),
+              children: [
+                for (final row in feed.cV3Shadow) CV3ShadowResult(row: row),
+              ],
+            ),
           if (!controller.todayAiDecisionsLoaded &&
               controller.todayAiDecisionsError == null)
             const Text(
@@ -427,22 +439,25 @@ class _TodayDecisionSlot extends StatelessWidget {
               'Runtime Quant ${slot.runtimeQuantCandidateCount} · GPT ${slot.gptCompletedSymbols.length}/${slot.gptTargetSymbols.length} · Final #1 ${slot.finalSelectedSymbol ?? '-'}',
               style: const TextStyle(color: Colors.white54, fontSize: 11),
             ),
-            ExpansionTile(
-              key: ValueKey('home-ai-final-top5-${slot.schedulerSlot}'),
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: EdgeInsets.zero,
-              title: const Text(
-                '최종 Top5',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            Material(
+              type: MaterialType.transparency,
+              child: ExpansionTile(
+                key: ValueKey('home-ai-final-top5-${slot.schedulerSlot}'),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                title: const Text(
+                  '최종 Top5',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                children: [
+                  for (var i = 0; i < slot.finalRankedTop5.length; i++)
+                    _CandidateDetailRow(
+                      rank: i + 1,
+                      candidate: slot.finalRankedTop5[i],
+                      controller: controller,
+                    ),
+                ],
               ),
-              children: [
-                for (var i = 0; i < slot.finalRankedTop5.length; i++)
-                  _CandidateDetailRow(
-                    rank: i + 1,
-                    candidate: slot.finalRankedTop5[i],
-                    controller: controller,
-                  ),
-              ],
             ),
           ],
           if (slot.auditCandidates.isNotEmpty)

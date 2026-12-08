@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import get_settings
 from app.db.models import CompanyEvent, KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
 from app.schemas.kis_gpt_shadow import KisGptAnalysisSettings
-from app.scripts.export_quant_abc_logs import read_rows, v2_comparisons
+from app.scripts.export_quant_abc_logs import read_rows, v3_comparisons
 from app.services.kis_corporate_event_service import corporate_context, dividend_events
 from app.services.kis_gpt_shadow_outcomes import evaluate_horizon
 from app.services.kis_gpt_shadow_service import (
@@ -26,6 +26,7 @@ from app.services.kis_stop_loss_aware_feature_service import (
     KST, MINUTE, adjusted_daily, aligned_returns, build_features, completed_frames, minute_bars,
 )
 from app.services.reversal_quant_service import ReversalQuantService
+from app.services.reversal_quant_v3_service import ReversalQuantV3Service, c_v3_fields
 
 DECISION = datetime(2026, 10, 29, 11, 30, tzinfo=KST)
 OPEN = DECISION.replace(hour=9, minute=0)
@@ -226,6 +227,19 @@ class _ControlledAdvisor:
         return score_judgments(_judgment(), evidence["features"]["price_action_support"])
 
 
+@pytest.fixture
+def qualified_shadow_candidate(monkeypatch):
+    # Keep these PR144 isolation tests focused on contention, GPT and persistence.
+    # PR145 exercises the real C V3 gate with raw candles in its own regression.
+    def qualifying_score(*args, **kwargs):
+        return {**c_v3_fields(), "reversal_score_c_v3": 80, "c_v3_gate_passed": True,
+                "reversal_stage_c_v3": "reversal_confirmed", "data_quality_c_v3": "partial"}
+
+    monkeypatch.setattr(ReversalQuantV3Service, "score", qualifying_score)
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.KisReversalHistoryCache.read",
+                        lambda *args: ([{30: [None] * 60}], None))
+
+
 def _shared(run_key):
     started = time.perf_counter()
     return ShadowSnapshot(run_key, DECISION, started, started, json.dumps({
@@ -236,10 +250,9 @@ def _shared(run_key):
 
 
 @pytest.mark.parametrize(("mode", "status"), [("complete", "partial"), ("timeout", "timeout"), ("exception", "failed")])
-def test_independent_shadow_worker_bounded_persistence_and_export(isolated_db, monkeypatch, mode, status):
+def test_independent_shadow_worker_bounded_persistence_and_export(isolated_db, qualified_shadow_candidate, mode, status):
     bind, sessions = isolated_db
     advisor = _ControlledAdvisor(fail=mode == "exception")
-    monkeypatch.setattr(ReversalQuantService, "score_experimental", lambda *args, **kw: {"reversal_score_c": 80})
     settings = get_settings().model_copy(update={"kis_gpt_shadow_workers": 1,
         "kis_gpt_shadow_queue_size": 0, "kis_gpt_shadow_deadline_seconds": 1.0})
     worker = KisGptShadowWorker(settings, advisor=advisor, market_data_factory=FakeKisClient)
@@ -290,30 +303,39 @@ def test_independent_shadow_worker_bounded_persistence_and_export(isolated_db, m
         columns, rows = read_rows(connection, args)
     assert "gpt_v2_analysis_json" in columns
     assert rows[0]["a_gpt_buy_score"] == 77 and rows[0]["gpt_v2_status"] == status
-    summary = v2_comparisons(rows, DECISION.date())
-    assert summary["status_coverage"] == {status: 1}
-    assert summary["strict_matched_count"] == 0
+    summary = v3_comparisons(rows, DECISION.date())["holdout"]
+    assert summary["v3_status_counts"] == {status: 1}
+    assert summary["c_v1_vs_c_v3_same_reference"]["pairs"] == 0
 
 
-def test_preview_reuses_quotes_and_minute_bars_while_shadow_gpt_is_blocked(isolated_db, monkeypatch):
+@pytest.mark.parametrize("profile_id,owner,positions", [(5, 1, None), (18, 11, [])])
+def test_preview_reuses_quotes_and_minute_bars_while_shadow_gpt_is_blocked(
+        isolated_db, monkeypatch, qualified_shadow_candidate, profile_id, owner, positions):
     bind, sessions = isolated_db
     advisor = _ControlledAdvisor()
     settings = get_settings().model_copy(update={"kis_enabled": True, "openai_api_key": None})
     monkeypatch.setattr("app.services.kis_watchlist_preview_service.get_settings", lambda: settings)
-    monkeypatch.setattr(ReversalQuantService, "score_experimental", lambda *args, **kw: {"reversal_score_c": 80})
     calls = []
+    clock = [DECISION]
 
     class FakePreviewKisClient:
         def get_domestic_stock_price(self, symbol):
             calls.append(("quote", symbol))
-            return {"symbol": symbol, "current_price": 103.28, "previous_close": 103}
+            clock[0] = DECISION + timedelta(seconds=20)
+            traded = clock[0] - timedelta(seconds=1)
+            return {"symbol": symbol, "current_price": 103.28, "previous_close": 103,
+                    "quote_timestamp_source": "broker_trade_time", "quote_broker_time": traded.strftime("%H%M%S"),
+                    "quote_broker_session_date": traded.strftime("%Y%m%d")}
 
         def get_domestic_daily_bars(self, symbol, limit):
             calls.append(("daily", symbol))
+            clock[0] += timedelta(seconds=5)
             return _daily_rows()
 
         def get_domestic_intraday_bars(self, symbol, *, as_of, limit):
             calls.append(("minute", symbol))
+            assert as_of == DECISION
+            clock[0] += timedelta(seconds=10)
             return _minute_rows()
 
     legacy = SimpleNamespace(analyze=lambda **kw: KisGptPreview(
@@ -331,21 +353,27 @@ def test_preview_reuses_quotes_and_minute_bars_while_shadow_gpt_is_blocked(isola
                                 "timeframe_bar_counts": {"15m": 3, "30m": 2}},
         ),
     )
+    preview.market_data_snapshot_service.now_provider = lambda: clock[0]
     preview.market_data_snapshot_service.clear_process_cache()
+    monkeypatch.setattr(preview, "_load_held_positions", lambda settings: ([], []))
     monkeypatch.setattr(preview, "_rank_quant_candidates", lambda items: items)
     worker = KisGptShadowWorker(settings, advisor=advisor, market_data_factory=FakeKisClient)
     monkeypatch.setattr("app.services.kis_watchlist_preview_service.shadow_worker", lambda: worker)
     monkeypatch.setattr(preview, "_runtime_settings", lambda db: {"quant_selection_mode": "A_TOP5_C_GPT"})
 
     def run(db, profile):
+        clock[0] = DECISION
         return preview.run_preview(
-            db=db, decision_timestamp=DECISION, account_positions=[],
+            db=db, decision_timestamp=DECISION, account_positions=positions,
             profile_snapshot_items=[{"symbol": "005930", "name": "삼성전자"}],
             profile_snapshot_context={"scheduler_slot": "11:30", "_effective_schedule_profile": profile},
         )
 
     disabled = _profile()
+    disabled.update(id=profile_id, owner_user_id=owner)
     disabled["effective_settings"]["gpt_analysis"]["gpt_v2_shadow_enabled"] = False
+    enabled = _profile()
+    enabled.update(id=profile_id, owner_user_id=owner)
     try:
         with sessions() as db:
             started = time.perf_counter()
@@ -355,7 +383,7 @@ def test_preview_reuses_quotes_and_minute_bars_while_shadow_gpt_is_blocked(isola
             calls.clear()
             preview.market_data_snapshot_service.clear_process_cache()
             started = time.perf_counter()
-            parallel = run(db, _profile())
+            parallel = run(db, enabled)
             parallel_ms = (time.perf_counter() - started) * 1000
             assert parallel["gpt_shadow"]["status"] == "pending"
             for key in ("symbol", "ai_buy_score", "quant_c_score", "final_entry_score", "entry_ready"):
@@ -370,6 +398,13 @@ def test_preview_reuses_quotes_and_minute_bars_while_shadow_gpt_is_blocked(isola
         advisor.release.set()
         worker.close()
     with sessions() as db:
-        result = latest_shadow_results(db, 18, 11)["items"][0]
+        result = latest_shadow_results(db, profile_id, owner)["items"][0]
+        assert latest_shadow_results(db, profile_id, 99)["items"] == []
         assert result["snapshot_id"] == parallel["gpt_shadow"]["run_key"]
         assert result["legacy_gpt_buy_score"] == 76
+        assert result["quote_timestamp_verified"] is True and result["quote_age_seconds"] == 16
+        assert result["production_decision_at"] == DECISION.isoformat()
+        assert result["shadow_decision_at"] == (DECISION + timedelta(seconds=35)).isoformat()
+        assert result["strict_match_eligible"] is False
+        assert result["effective_schedule_snapshot"]["owner_user_id"] == owner
+        assert result["effective_schedule_snapshot"]["gpt_long_horizon_minutes"] == 51

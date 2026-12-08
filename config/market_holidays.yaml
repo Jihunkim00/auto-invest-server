@@ -58,6 +58,22 @@ markets:
         name: "Year-end Closing"
         reason: "holiday_year_end_closing"
         full_day: true
+    # Historical KRX candle phases. Production market hours use their own calendar fields.
+    history_session_overrides:
+      - date: "2026-01-02"
+        regular_open: "10:00"
+        continuous_start: "10:00"
+        continuous_end: "15:20"
+        auction_start: "15:20"
+        auction_end: "15:30"
+        official_close: "15:30"
+      - date: "2026-11-19"
+        regular_open: "10:00"
+        continuous_start: "10:00"
+        continuous_end: "16:20"
+        auction_start: "16:20"
+        auction_end: "16:30"
+        official_close: "16:30"
 
   US:
     timezone: "America/New_York"

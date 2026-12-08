@@ -227,6 +227,8 @@ class KisAuthManager:
         }
 
         try:
+            from app.services.watchlist_snapshot_policy import check_snapshot_read
+            check_snapshot_read(kind="token")
             response = requests.post(
                 url,
                 data=json.dumps(payload),

@@ -1,80 +1,140 @@
+import logging
 import os
 import shutil
-import tempfile
 from pathlib import Path
-
-os.environ.setdefault("ALPACA_API_KEY", "test-key")
-os.environ.setdefault("ALPACA_SECRET_KEY", "test-secret")
-os.environ.setdefault("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
-
-# app.db.database builds its SQLAlchemy engine at import time, so tests must
-# point DATABASE_URL at an isolated writable DB before any app DB imports.
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_TEST_DB_ROOT = _REPO_ROOT / ".tmp_pytest_auto_invest"
-_TEST_DB_ROOT.mkdir(exist_ok=True)
-_TEST_DB_RUN_DIR = Path(
-    tempfile.mkdtemp(prefix="run_", dir=str(_TEST_DB_ROOT))
-).resolve()
-_TEST_DB_PATH = _TEST_DB_RUN_DIR / "test_auto_invest.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import get_settings
+from app.tests.support.test_storage import MANAGED_ROOT, WORKSPACE, TestRun, preflight, remove_artifacts
 
-get_settings.cache_clear()
+_TEMP_PATH = pytest.StashKey[Path]()
+_CASE_FAILED = pytest.StashKey[bool]()
+_RUN = pytest.StashKey[TestRun]()
+_SKIPPED = pytest.StashKey[list[str]]()
 
-from app.db.database import Base, engine
-from app.db import models  # noqa: F401
-from app.db.init_db import init_db
 
-def _assert_safe_test_database() -> None:
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    # Every worker has its own database and pytest scratch directory.
+    worker_input = getattr(config, 'workerinput', None)
+    if worker_input is not None:
+        parent = Path(worker_input.get('auto_invest_storage_parent', MANAGED_ROOT))
+    elif config.option.basetemp:
+        parent = Path(config.option.basetemp)
+    else:
+        parent = MANAGED_ROOT
+
+    replay_test = WORKSPACE / 'app/tests/integration/test_pr140_production_replay_20261028.py'
+    large_run = any(
+        replay_test.is_relative_to(Path(arg.split('::', 1)[0]).resolve())
+        for arg in config.args
+    )
+    seed = Path(os.environ.get('PR140_REPLAY_SOURCE_DB', WORKSPACE / 'auto_invest.db')) if large_run else None
+    workers = getattr(config.option, 'numprocesses', None)
+    try:
+        preflight(parent, replay_seed=seed, workers=workers if isinstance(workers, int) and workers else 1)
+        run = TestRun.create(parent)
+    except (OSError, ValueError) as exc:
+        raise pytest.UsageError(str(exc)) from exc
+
+    config.stash[_RUN] = run
+    config.stash[_SKIPPED] = []
+    config.option.basetemp = str(run.path / 'pytest')
+    # A broader collection target (such as pytest app) discovers this
+    # conftest after pytest has already configured its temp-path factory.
+    if hasattr(config, '_tmp_path_factory'):
+        config._tmp_path_factory = pytest.TempPathFactory.from_config(config, _ispytest=True)
+
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    for key, default in {
+        'ALPACA_API_KEY': 'test-key', 'ALPACA_SECRET_KEY': 'test-secret',
+        'ALPACA_BASE_URL': 'https://paper-api.alpaca.markets',
+    }.items():
+        if key not in os.environ:
+            env.setenv(key, default)
+    env.setenv('OPENAI_API_KEY', '')
+    env.setenv('DATABASE_URL', f'sqlite:///{(run.path / "test_auto_invest.db").as_posix()}')
+    env.setenv('KIS_GPT_SHADOW_HISTORY_PATH', str(run.path / 'test_kis_history.sqlite3'))
+    env.setenv('LOG_DIR', str(run.path / 'debug'))
+
+    # The application builds its engine at import time. Set test paths
+    # first, and refuse to initialize a previously imported non-test engine.
+    global Base, engine, get_settings
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    from app.db.database import Base, engine
+    from app.db import models  # noqa: F401
+    from app.db.init_db import init_db
+
+    _assert_safe_test_database(run)
+    init_db()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    node.workerinput['auto_invest_storage_parent'] = str(node.config.stash[_RUN].path.parent)
+
+
+def _assert_safe_test_database(run):
     raw_path = engine.url.database
-
-    if engine.url.get_backend_name() != "sqlite":
-        raise RuntimeError(
-            f"REFUSING pytest DB access: unexpected database={engine.url}"
-        )
-
-    if not raw_path or raw_path == ":memory:":
-        raise RuntimeError(
-            f"REFUSING pytest DB access: invalid database={engine.url}"
-        )
-
-    db_path = Path(raw_path).resolve()
-    test_root = _TEST_DB_ROOT.resolve()
-
-    try:
-        db_path.relative_to(test_root)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"REFUSING destructive pytest access outside test DB: {db_path}"
-        ) from exc
-
-    if db_path.name != "test_auto_invest.db":
-        raise RuntimeError(
-            f"REFUSING unexpected pytest DB file: {db_path}"
-        )
-
-_assert_safe_test_database()
-init_db()
+    expected = run.path / 'test_auto_invest.db'
+    if engine.url.get_backend_name() != 'sqlite' or not raw_path or Path(raw_path).resolve() != expected:
+        raise RuntimeError('Refusing pytest database access outside this run')
 
 
+@pytest.fixture
+def tmp_path(tmp_path, request):
+    request.node.stash[_TEMP_PATH] = tmp_path
+    return tmp_path
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.failed:
+        item.stash[_CASE_FAILED] = True
+    if report.when == 'teardown' and not item.stash.get(_CASE_FAILED, False):
+        path = item.stash.get(_TEMP_PATH, None)
+        if path is not None and path.exists():
+            run = item.config.stash[_RUN]
+            skipped = item.config.stash[_SKIPPED]
+            remove_artifacts(run.path, run.inventory(path, skipped, databases_only=True), skipped)
+    return report
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
+    run = session.config.stash[_RUN]
+    skipped = session.config.stash[_SKIPPED]
     try:
-        
         engine.dispose()
-    except Exception:
-        pass
-    shutil.rmtree(_TEST_DB_RUN_DIR, ignore_errors=True)
+        root = logging.getLogger()
+        for handler in root.handlers[:]:
+            if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).is_relative_to(run.path):
+                root.removeHandler(handler)
+                handler.close()
+    except Exception as exc:
+        skipped.append(f'Could not close a test resource: {exc}')
+    try:
+        retained = run.complete(passed=exitstatus == pytest.ExitCode.OK, skipped=skipped)
+    except (OSError, ValueError) as exc:
+        retained = True
+        skipped.append(f'{run.path}: {exc}')
+    reporter = session.config.pluginmanager.get_plugin('terminalreporter')
+    if reporter and retained:
+        reporter.write_line(f'Test artifacts retained at {run.path}')
+    if reporter and skipped:
+        reporter.write_line(f'Test storage skipped {len(skipped)} paths. First: {skipped[0]}')
 
 
 @pytest.fixture(autouse=True)
-def _forbid_external_kis_transport(monkeypatch):
-    """Mocks remain usable, but a forgotten mock cannot reach real KIS HTTP."""
+def _forbid_external_broker_and_openai_transport(monkeypatch):
+    """Mocks remain usable, but a forgotten mock cannot reach KIS or OpenAI."""
     import httpx
     import requests
     from urllib.parse import urlparse
@@ -83,6 +143,8 @@ def _forbid_external_kis_transport(monkeypatch):
         hostname = urlparse(str(url)).hostname or ''
         if hostname == 'koreainvestment.com' or hostname.endswith('.koreainvestment.com'):
             pytest.fail('External KIS HTTP is forbidden; use FakeBroker/FakeKisClient or mock transport')
+        if hostname == 'api.openai.com':
+            pytest.fail('External OpenAI HTTP is forbidden; use a mock transport')
 
     requests_send = requests.adapters.HTTPAdapter.send
     def guarded_requests(self, request, *args, **kwargs):
@@ -104,8 +166,8 @@ def _forbid_external_kis_transport(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_file_backed_test_database():
-    _assert_safe_test_database()
+def _isolate_file_backed_test_database(request):
+    _assert_safe_test_database(request.config.stash[_RUN])
     from app.services.market_data_snapshot_service import MarketDataSnapshotService
 
     MarketDataSnapshotService.clear_process_cache()

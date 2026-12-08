@@ -205,6 +205,11 @@ def kis_exit_read_failure_diagnostics(
         "tr_id": tr_id,
         "path": path,
         "msg_cd": msg_cd,
+        **{key: details[key] for key in ("msg1", "request_source", "account_scope")
+           if isinstance(details.get(key), str) and "concurrent_requests" in details},
+        **{key: details[key] for key in (
+            "duration_ms", "rate_limit_wait_ms", "concurrent_requests", "token_retry_index",
+        ) if type(details.get(key)) in (int, float)},
         "error_type": error_type,
         "retryable": retryable_kis_exit_read_error(error),
         "retry_index": max(0, int(retry_index)),

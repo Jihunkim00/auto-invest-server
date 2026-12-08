@@ -10,6 +10,7 @@ import 'package:auto_invest_dashboard/features/automation_profile/automation_pro
 
 class _ProfileClient extends http.BaseClient {
   final List<Map<String, dynamic>> writes = <Map<String, dynamic>>[];
+  final requestedPaths = <String>[];
   bool failGptSave = false;
   bool persistGptEdits = false;
   Map<String, dynamic>? gptShadowResponse;
@@ -42,6 +43,11 @@ class _ProfileClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requestedPaths.add(request.url.path);
+    final path = request.url.path.replaceFirst(
+      '/users/me/automation-profiles',
+      '/strategy-profiles',
+    );
     if (request is http.Request &&
         request.method != 'GET' &&
         request.body.isNotEmpty) {
@@ -60,7 +66,7 @@ class _ProfileClient extends http.BaseClient {
       }
       (profile['settings'] as Map)['gpt_analysis'] = writes.last['gpt_analysis'];
     }
-    if (request.url.path == '/strategy-profiles') {
+    if (path == '/strategy-profiles') {
       body = request.method == 'GET'
           ? {
               'profiles': [profile],
@@ -73,9 +79,9 @@ class _ProfileClient extends http.BaseClient {
           {'symbol': '005930', 'name': '삼성전자'}
         ]
       };
-    } else if (request.url.path == '/strategy-profiles/1/gpt-shadow') {
+    } else if (path == '/strategy-profiles/1/gpt-shadow') {
       body = gptShadowResponse ?? {'items': []};
-    } else if (request.url.path == '/strategy-profiles/1/capital-state') {
+    } else if (path == '/strategy-profiles/1/capital-state') {
       body = {
         'capital_state': {
           'initial_budget_krw': 500000,
@@ -95,9 +101,55 @@ class _ProfileClient extends http.BaseClient {
 }
 
 void main() {
+  testWidgets('Regular-user Schedule opens its scoped C V3 readiness',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 3200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final client = _ProfileClient()
+      ..gptShadowResponse = {
+        'items': [
+          {
+            'symbol': '012750',
+            'c_score_version': 'c-sl-reversal-v3',
+            'gpt_v2_status': 'unavailable',
+            'primary_failure_reason': 'insufficient_historical_macd_warmup',
+            'historical_30m_count': 24,
+            'historical_30m_required': 60,
+            'historical_readiness': {
+              'daily_request_budget': {'used': 42, 'limit': 160},
+            },
+          },
+        ],
+      };
+    await tester.pumpWidget(MaterialApp(
+      home: AutomationProfileScreen(
+        apiClient: ApiClient(client: client),
+        userScoped: true,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('automation-profile-1')));
+    await tester.pumpAndSettle();
+    final results = find.byKey(const ValueKey('gpt-shadow-results-1'));
+    await tester.ensureVisible(results);
+    await tester.tap(results);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('012750 · C V3 섀도 전용'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('과거 분봉 준비 중 24 / 60개'), findsWidgets);
+    expect(find.text('일일 조회 42 / 160회'), findsOneWidget);
+    expect(client.requestedPaths,
+        contains('/users/me/automation-profiles/1/gpt-shadow'));
+    expect(client.requestedPaths,
+        isNot(contains('/strategy-profiles/1/gpt-shadow')));
+    expect(client.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Schedule displays server GPT models, budget and estimated usage',
       (tester) async {
-    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.physicalSize = const Size(800, 3200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final client = _ProfileClient();
@@ -108,7 +160,62 @@ void main() {
     };
     client.gptShadowResponse = {
       'usage': {'monthly_estimated_v2_usd': .045},
-      'items': [{'symbol': '005930', 'gpt_v2_status': 'partial'}],
+      'shadow_analysis_status': 'position_management_only',
+      'items': [
+        {
+          'symbol': '000660',
+          'c_score_version': 'c-sl-reversal-v3',
+          'legacy_c_score': 72,
+          'reversal_score_c_v3': 82.92,
+          'reversal_stage_c_v3': 'reversal_confirmed',
+          'gpt_v2_status': 'skipped_c_gate',
+          'data_quality_c_v3': 'partial',
+          'c_v3_gate_passed': false,
+          'c_v3_block_reasons': ['limited_reward_to_risk'],
+          'c_v3_components': {'daily_oversold': 35, 'stop_loss_fit': 81},
+        },
+        {
+          'symbol': '022100',
+          'c_score_version': 'c-sl-reversal-v3',
+          'gpt_v2_status': 'unavailable',
+          'primary_failure_reason': 'stale_or_future_quote',
+          'historical_30m_count': 39,
+          'historical_30m_required': 60,
+          'historical_30m_target': 100,
+          'historical_session_count': 3,
+          'historical_readiness': {
+            'verified_sessions': 3,
+            'daily_request_budget': {'used': 42, 'limit': 160},
+            'last_prefetch_failure': {
+              'date': '2026-12-04',
+              'reason': 'provider_unavailable',
+            },
+            'sessions': [
+              {
+                'date': '2026-12-04',
+                'status': 'incomplete_pagination',
+                'pages': 2,
+                'completed_30m': 0,
+                'next_cursor': '2026-12-04T11:18:00+09:00',
+                'received_minutes': 240,
+                'expected_minutes': 380,
+                'auction_excluded_minutes': 10,
+                'auction_rows': 0,
+                'missing_intervals': [
+                  ['2026-12-04T09:00:00+09:00', '2026-12-04T11:18:00+09:00'],
+                  ['2026-12-04T12:36:00+09:00', '2026-12-04T12:36:00+09:00'],
+                ],
+              },
+            ],
+          },
+          'current_session_expected_minutes': 120,
+          'current_session_received_minutes': 118,
+          'current_session_missing_minutes': 2,
+        },
+      ],
+      'historical_c_v2': [
+        {'symbol': '005930', 'gpt_v2_status': 'partial', 'c_v2_score': 77},
+      ],
     };
     await tester.pumpWidget(MaterialApp(
       home: AutomationProfileScreen(apiClient: ApiClient(client: client)),
@@ -124,7 +231,46 @@ void main() {
     await tester.tap(panel);
     await tester.pumpAndSettle();
     expect(find.textContaining('USD 0.0450'), findsOneWidget);
+    expect(find.text('보유 종목 관리 중 — 신규 진입 분석 미실행'), findsOneWidget);
+    final current = find.text('000660 · C V3 섀도 전용');
+    await tester.ensureVisible(current);
+    await tester.pumpAndSettle();
+    await tester.tap(find.ancestor(of: current, matching: find.byType(ListTile)).first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('C V1 실거래 점수 72.00 · C V3 82.92'), findsOneWidget);
+    expect(find.text('손익비 부족'), findsOneWidget);
+    expect(find.text('일봉 과매도 35.00'), findsOneWidget);
+    final readiness = find.text('022100 · C V3 섀도 전용');
+    final readinessTile =
+        find.ancestor(of: readiness, matching: find.byType(ListTile)).first;
+    await tester.ensureVisible(readinessTile);
+    await tester.pumpAndSettle();
+    await tester.tap(readinessTile);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('시세 시각 검증 실패'), findsWidgets);
+    expect(find.text('과거 분봉 준비 중 39 / 60개'), findsOneWidget);
+    expect(find.text('연속 검증 거래일 3일 · 목표 39 / 100개'), findsOneWidget);
+    expect(find.text('일일 조회 42 / 160회'), findsOneWidget);
+    expect(find.text('최근 과거 분봉 오류 2026-12-04 · 시세 조회 실패'), findsOneWidget);
+    final coverage = find.text('과거 분봉 검증 내역 (3일 완료)');
+    final coverageTile =
+        find.ancestor(of: coverage, matching: find.byType(ListTile)).first;
+    await tester.ensureVisible(coverageTile);
+    await tester.pumpAndSettle();
+    await tester.tap(coverageTile);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('연속매매 240 / 380개 · 종가 단일가 10분 제외'),
+        findsOneWidget);
+    expect(find.textContaining('페이지 2 · 30분봉 0개 · 커서 11:18'), findsOneWidget);
+    expect(find.textContaining('누락 09:00–11:18, 12:36'), findsOneWidget);
+    expect(find.text('당일 분봉 118 / 120개'), findsOneWidget);
+    final history = find.text('이전 C V2 분석 기록');
+    await tester.ensureVisible(history);
+    await tester.pumpAndSettle();
+    await tester.tap(find.ancestor(of: history, matching: find.byType(ListTile)).first);
+    await tester.pumpAndSettle();
     expect(find.text('005930 · partial'), findsOneWidget);
+    expect(find.textContaining('C V2 77'), findsOneWidget);
     expect(client.writes, isEmpty);
   });
 

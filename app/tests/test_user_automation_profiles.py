@@ -1,9 +1,11 @@
-from fastapi.testclient import TestClient
 from datetime import UTC, datetime
+import json
+
+from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.db.database import get_db
-from app.db.models import StrategyProfile, User
+from app.db.models import KisGptShadowObservation, StrategyProfile, User
 from app.main import app
 from app.schemas.automation_profile import AutomationProfileWriteRequest
 from app.services.auth_service import create_session
@@ -54,6 +56,41 @@ def _client(db_session, user: User) -> TestClient:
         create_session(db_session, user),
     )
     return client
+
+
+def test_history_readiness_is_scoped_to_admin_system_and_regular_owner(db_session):
+    admin = _user(db_session, "shadow-admin", role="admin")
+    owner = _user(db_session, "shadow-owner")
+    stranger = _user(db_session, "shadow-stranger")
+    service = AutomationProfileService()
+    system = service.create(db_session, _request("shadow-system", "System shadow"))
+    regular = service.create(db_session, _request("shadow-regular", "Regular shadow"), owner_user_id=owner.id)
+    for profile, user_id, minutes in ((system, None, 380), (regular, owner.id, 240)):
+        key = profile["profile_key"]
+        db_session.add(KisGptShadowObservation(
+            observation_key=f"{key}:005930", run_key=key, profile_id=profile["id"], owner_user_id=user_id,
+            symbol="005930", decision_at=datetime(2026, 12, 7, 11), status="unavailable",
+            analysis_json=json.dumps({"a_rank": 1, "historical_30m_count": 0,
+                                      "historical_readiness": {"sessions": [{"received_minutes": minutes}]}}),
+        ))
+    db_session.commit()
+    clients = [_client(db_session, user) for user in (admin, owner, stranger)]
+    admin_path = f"/strategy-profiles/{system['id']}/gpt-shadow"
+    owner_path = f"/users/me/automation-profiles/{regular['id']}/gpt-shadow"
+    try:
+        for client, path, minutes in ((clients[0], admin_path, 380), (clients[1], owner_path, 240)):
+            response = client.get(path)
+            assert response.status_code == 200
+            item = response.json()["items"][0]
+            assert item["gpt_v2_status"] == "unavailable"
+            assert item["historical_readiness"]["sessions"][0]["received_minutes"] == minutes
+        assert clients[0].get(f"/strategy-profiles/{regular['id']}/gpt-shadow").status_code == 404
+        assert clients[1].get(admin_path).status_code == 403
+        assert clients[2].get(owner_path).status_code == 404
+    finally:
+        for client in clients:
+            client.close()
+        app.dependency_overrides.clear()
 
 
 def test_user_profile_crud_and_activation_are_owner_isolated(db_session):

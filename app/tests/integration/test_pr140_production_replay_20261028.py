@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+from contextlib import closing
 from datetime import UTC
 
 import pytest
@@ -21,21 +22,24 @@ from app.tests.support.production_replay_oct28 import Evidence, Replay, ROOT, at
 
 
 @pytest.fixture(scope='module')
-def evidence(tmp_path_factory):
+def report_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp('pr140-reports')
+
+
+@pytest.fixture(scope='module')
+def evidence(tmp_path_factory, report_dir):
     source = Path(os.environ.get('PR140_REPLAY_SOURCE_DB', ROOT / 'auto_invest.db'))
     if not source.is_file():
         pytest.skip('NOT REPRODUCIBLE: October 28 production DB is unavailable')
     value = Evidence(source, tmp_path_factory.mktemp('pr140-production-backup'))
     yield value
     integrity = value.verify_unchanged()
-    target = ROOT / '.tmp' / 'pr140-production-replay'
-    target.mkdir(parents=True, exist_ok=True)
     worker = os.environ.get('PYTEST_XDIST_WORKER', 'main')
-    (target / f'integrity-{worker}.json').write_text(json.dumps(integrity, indent=2), encoding='utf-8')
+    (report_dir / f'integrity-{worker}.json').write_text(json.dumps(integrity, indent=2), encoding='utf-8')
 
 
 @pytest.fixture
-def replay(evidence, tmp_path, monkeypatch, request):
+def replay(evidence, tmp_path, monkeypatch, request, report_dir):
     counters = {'external_http': 0, 'real_kis_submit': 0, 'real_alpaca_submit': 0}
     def forbidden(*args, **kwargs):
         counters['external_http'] += 1
@@ -64,21 +68,19 @@ def replay(evidence, tmp_path, monkeypatch, request):
     value.close()
     assert counters == {'external_http': 0, 'real_kis_submit': 0, 'real_alpaca_submit': 0}
     evidence.verify_unchanged()
-    target = ROOT / '.tmp' / 'pr140-production-replay'
-    target.mkdir(parents=True, exist_ok=True)
     # Export only explicit public facts. Never dump result/response/DB rows.
     rows = [{k: v for k, v in row.items() if k != 'result'} for row in value.results]
     report = {'scenario': request.node.name, 'rows': rows, 'transport': counters,
         'source': 'SQLite backup of October 28 production DB',
         'raw_ohlcv_recalculation': 'NOT REPRODUCIBLE: source bars were not persisted',
         'historical_C': 'persisted C results replayed; C/GPT/Final gates use production code'}
-    (target / f'{request.node.name}.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    (report_dir / f'{request.node.name}.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def test_rewind_restores_recorded_state_without_changing_a_later_source(evidence, tmp_path):
     source = tmp_path / 'later-source.db'
     backup(evidence.seed, source)
-    with sqlite3.connect(source) as db:
+    with closing(sqlite3.connect(source)) as db, db:
         profile = parsed(db.execute('SELECT settings_json FROM strategy_profiles WHERE id=5').fetchone()[0])
         profile['capital'].update(fixed_budget=180000, initial_budget_krw=180000, max_order_notional_krw=180000)
         db.execute('UPDATE strategy_profiles SET settings_json=? WHERE id=5', (json.dumps(profile),))

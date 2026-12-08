@@ -12,9 +12,12 @@ import requests
 from app.brokers.kis_account_execution_reader import (
     ExecutionHistoryError, ExecutionReadBudget, execution_environment, read_account_page,
 )
+from app.brokers.kis_balance_coordination import balance_request_source
 
 
 def _all_pages(client, budget, *, path, tr_id, params, rows_key):
+    from app.services.kis_order_account_scope import kis_client_cache_scope
+
     settings = client.settings
     credentials = {key: getattr(settings, 'kis_' + key, None) for key in (
         'account_no', 'account_product_code', 'app_key', 'app_secret')}
@@ -22,10 +25,12 @@ def _all_pages(client, budget, *, path, tr_id, params, rows_key):
     rows, seen = [], set()
     continuation = ''
     for _ in range(20):
-        page = read_account_page(credentials=credentials,
-            get_token=lambda refresh: client.get_access_token(force_refresh=refresh).token,
-            send_get=requests.get, budget=budget, path=path, tr_id=tr_id,
-            params=params, continuation=continuation, rows_key=rows_key)
+        with balance_request_source("admin_account_reconciliation"):
+            page = read_account_page(credentials=credentials,
+                get_token=lambda refresh: client.get_access_token(force_refresh=refresh).token,
+                send_get=requests.get, budget=budget, path=path, tr_id=tr_id,
+                params=params, continuation=continuation, rows_key=rows_key,
+                balance_scope=kis_client_cache_scope(client) if path.endswith("/inquire-balance") else None)
         rows.extend(page['orders'])
         if page['tr_cont'] in {'', 'D', 'E'}:
             return rows

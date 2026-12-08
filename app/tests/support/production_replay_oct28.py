@@ -11,6 +11,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,11 +63,12 @@ def parsed(value):
         return {}
 
 
+@contextmanager
 def readonly(path):
-    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
-    db.row_factory = sqlite3.Row
-    db.execute('PRAGMA query_only=ON')
-    return db
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA query_only=ON')
+        yield db
 
 
 def fingerprint(path):
@@ -83,7 +85,7 @@ def fingerprint(path):
 
 
 def backup(source, target):
-    with readonly(source) as src, sqlite3.connect(target) as dst:
+    with readonly(source) as src, closing(sqlite3.connect(target)) as dst, dst:
         src.backup(dst)
 
 
@@ -145,7 +147,7 @@ class Evidence:
     def rewind(self, target):
         backup(self.seed, target)
         cutoff = at('11:20:00').astimezone(UTC).replace(tzinfo=None).isoformat(' ')
-        with sqlite3.connect(target) as db:
+        with closing(sqlite3.connect(target)) as db, db:
             for profile_id, slots in self.profile_slots.items():
                 raw = db.execute('SELECT settings_json FROM strategy_profiles WHERE id=?', (profile_id,)).fetchone()
                 assert raw is not None, 'Recorded slot profile is unavailable'
@@ -526,5 +528,7 @@ class Replay:
 
     def close(self):
         self.scheduler._task_supervisor.cancel_all()
-        self.drain()
-        self.engine.dispose()
+        try:
+            self.drain()
+        finally:
+            self.engine.dispose()

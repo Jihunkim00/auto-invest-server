@@ -29,6 +29,21 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 KST = ZoneInfo("Asia/Seoul")
+C_V3_VERSION = "c-sl-reversal-v3"
+C_V3_COLUMNS = (
+    "c_score_version", "c_formula_version", "reversal_score_c_v3",
+    "downtrend_continuation_risk_c_v3", "chase_risk_c_v3", "stop_loss_fit_score_c_v3",
+    "reversal_stage_c_v3", "data_quality_c_v3", "confidence_c_v3", "c_v3_gate_passed",
+    "c_v3_block_reasons", "c_v3_components", "c_v3_coverage", "shadow_final_score",
+    "scheduled_slot_at", "scan_started_at", "production_decision_at", "quote_request_started_at",
+    "quote_received_at", "quote_event_at", "quote_timestamp_source", "quote_timestamp_verified",
+    "snapshot_frozen_at", "candidate_feature_cutoff", "shadow_decision_at", "shadow_analysis_started_at",
+    "quote_age_seconds", "quote_future_delta_seconds", "strict_match_eligible", "primary_failure_reason",
+    "all_detected_data_issues", "historical_session_count", "historical_30m_count", "historical_30m_required",
+    "historical_30m_target", "current_session_expected_minutes", "current_session_received_minutes",
+    "current_session_missing_minutes", "current_session_conflicting_duplicates", "daily_bar_count",
+    "c_input_version", "historical_data_semantics", "historical_readiness",
+)
 FRONT_COLUMNS = (
     "observed_at", "decision_slot", "run_key", "experiment_cohort_key",
     "trigger_source", "symbol", "a_rank", "a_quant_buy_score", "c_reversal_score",
@@ -226,8 +241,9 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
     # SQLite ALTER TABLE appends columns; CSV order must not depend on migration history.
     known_columns = (*FRONT_COLUMNS, *DETAIL_COLUMNS)
     extra_columns = sorted(set(observation.c.keys()) - set(known_columns))
+    v3_columns = C_V3_COLUMNS if getattr(args, "c_v3_fields", False) else ()
     fieldnames = list(dict.fromkeys((*known_columns, *extra_columns, *sorted(outcome_names), *v2_columns,
-                                    *usage_columns)))
+                                    *usage_columns, *v3_columns)))
     rows = []
     for record in connection.execute(query).mappings():
         row = dict(record)
@@ -261,12 +277,21 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
                     "snapshot_id": v2_manifest.get("run_key"),
                     "gpt_v2_status": status,
                     "effective_schedule_snapshot": v2_manifest.get("effective_schedule_snapshot"),
+                    **({"c_score_version": C_V3_VERSION,
+                        "c_v3_block_reasons": [v2_manifest.get("failure_reason") or status], "c_v3_gate_passed": False}
+                       if v2_manifest.get("c_score_version") == C_V3_VERSION else {}),
                 }, ensure_ascii=False)
             if row.get("gpt_v2_status") is not None:
                 analysis = _json_object(row.get("gpt_v2_analysis_json"))
-                row["gpt_v2_export_version"] = "pr144-v2" if analysis.get("prompt_version") in {
-                    "stop-loss-aware-ko-v2", "stop-loss-aware-ko-v2.1",
-                } else "pr144-v1"
+                if analysis.get("c_score_version") == C_V3_VERSION:
+                    row["gpt_v2_export_version"] = "pr145-v3"
+                    for key in v3_columns:
+                        value = analysis.get(key)
+                        row[key] = json.dumps(value, ensure_ascii=False, allow_nan=False) if isinstance(value, (list, dict)) else value
+                else:
+                    row["gpt_v2_export_version"] = "pr144-v2" if analysis.get("prompt_version") in {
+                        "stop-loss-aware-ko-v2", "stop-loss-aware-ko-v2.1",
+                    } else "pr144-v1"
             performance = metadata_payload.get("gpt_shadow_v1_performance")
             if performance:
                 row["gpt_v2_v1_performance_json"] = json.dumps(performance)
@@ -286,6 +311,12 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
 def _average(rows, key):
     values = [value for row in rows if (value := _finite(row.get(key))) is not None]
     return {"n": len(values), "mean": fmean(values) if values else None}
+
+
+def _distribution(rows, key):
+    values = [value for row in rows if (value := _finite(row.get(key))) is not None]
+    return {"n": len(values), "mean": fmean(values) if values else None,
+            "median": median(values) if values else None}
 
 
 def _rate(rows, key, expected):
@@ -425,6 +456,8 @@ def v2_comparisons(rows, evaluation_from):
         if timing:
             run_v1[row["run_key"]] = timing
         analysis = _json_object(row.get("gpt_v2_analysis_json"))
+        if analysis.get("c_score_version") == C_V3_VERSION:
+            continue
         comparison = _json_object(row.get("gpt_v2_model_comparison_json"))
         if not row.get("gpt_v2_status"):
             continue
@@ -506,6 +539,143 @@ def v2_comparisons(rows, evaluation_from):
     }
 
 
+def _decision_time(value):
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at.astimezone(KST) if at.tzinfo else at.replace(tzinfo=KST)
+
+
+def _comparable_path(row, analysis, outcome):
+    at = _decision_time(row.get("observed_at"))
+    decision = _decision_time(analysis.get("decision_timestamp"))
+    entry = _finite(analysis.get("estimated_entry_price"))
+    legacy_schedule = _json_object(row.get("intraday_snapshot_metadata_json")).get("gpt_shadow", {})
+    legacy_schedule = legacy_schedule.get("effective_schedule_snapshot") or {}
+    schedule = analysis.get("effective_schedule_snapshot") or {}
+    if (analysis.get("strict_match_eligible") is not True or at is None or at != decision
+            or row.get("symbol") != analysis.get("symbol") or not entry or entry != _finite(row.get("current_price"))):
+        return False
+    for key in ("effective_stop_loss_pct", "effective_take_profit_pct",
+                "gpt_short_horizon_minutes", "gpt_long_horizon_minutes"):
+        if schedule.get(key) is None or schedule[key] != legacy_schedule.get(key):
+            return False
+    return all(
+        not outcome.get(period) or outcome[period].get("configured_minutes") == schedule[f"gpt_{period}_horizon_minutes"]
+        for period in ("short", "long")
+    )
+
+
+def _v3_outcomes(rows):
+    result = {}
+    for period in ("short", "long"):
+        complete = [item for row in rows if (item := row["outcome"].get(period) or {}).get("status") == "complete"]
+        result[period] = {
+            **_outcome_metrics(rows, period),
+            **{key: _distribution(complete, key) for key in (
+                "horizon_return", "conservative_intrabar_net_return", "mfe", "mae",
+                "time_to_sl_minutes", "time_to_tp_minutes",
+            )},
+            "path_status": dict(Counter((row["outcome"].get(period) or {}).get("status", "unavailable") for row in rows)),
+            "gap_through_stop": _rate(complete, "gap_through_stop", True),
+        }
+    return result
+
+
+def _score_bucket(value):
+    return f"{int(value // 10) * 10:02d}" if value is not None else "unavailable"
+
+
+def v3_comparisons(rows, evaluation_from):
+    """Explore versioned theoretical paths on chronological development and holdout slices."""
+    partitions = {"development": [], "holdout": []}
+    for row in rows:
+        day = _observed_date(row)
+        analysis = _json_object(row.get("gpt_v2_analysis_json"))
+        version = analysis.get("c_score_version")
+        if day is None or version not in {C_V3_VERSION, "c-10m30m-v2"}:
+            continue
+        outcome = _json_object(row.get("gpt_v2_outcome_json"))
+        entry = _finite(analysis.get("estimated_entry_price"))
+        atr = _finite((analysis.get("c_v3_risk_fit") or {}).get("atr10"))
+        volatility = 100 * atr / entry if atr is not None and entry else None
+        at = _decision_time(analysis.get("decision_timestamp"))
+        partitions["holdout" if day >= evaluation_from else "development"].append({
+            "version": version, "outcome": outcome, "matched": _comparable_path(row, analysis, outcome),
+            "a_only": _finite(row.get("a_quant_buy_score")),
+            "c_v1": _finite(row.get("c_reversal_score")),
+            "historical_c_v2": _finite(analysis.get("c_v2_score")) if version == "c-10m30m-v2" else None,
+            "c_v3": _finite(analysis.get("reversal_score_c_v3")),
+            "c_v1_plus_gpt_v1": _finite(row.get("a_final_score")) if _finite(row.get("a_gpt_buy_score")) is not None else None,
+            "c_v3_plus_gpt_v2": _finite(analysis.get("shadow_final_score")),
+            "legacy_eligible": row.get("entry_funnel_pass") is True,
+            "v3_eligible": analysis.get("c_v3_gate_passed") is True,
+            "final_eligible": analysis.get("shadow_eligible") is True,
+            "analysis": row.get("gpt_v2_status"),
+            "gpt_scored": _finite(analysis.get("gpt_buy_score_v2")) is not None,
+            "duration": _finite(analysis.get("duration_ms")),
+            "performance": analysis.get("performance") or {},
+            "usage": _json_object(row.get("gpt_v2_usage_json")),
+            "stage": analysis.get("reversal_stage_c_v3") or "unavailable",
+            "korea_hour": f"{at.hour:02d}:00" if at else "unavailable",
+            "volatility_atr10_pct": "unavailable" if volatility is None else
+            "<0.5" if volatility < .5 else "0.5–1" if volatility < 1 else ">=1",
+            "sector_coverage": analysis.get("c_v3_sector_source") or "unavailable",
+            "downside_bucket": _score_bucket(_finite(analysis.get("downtrend_continuation_risk_c_v3"))),
+            "chase_bucket": _score_bucket(_finite(analysis.get("chase_risk_c_v3"))),
+        })
+
+    result = {}
+    for name, group in partitions.items():
+        variants = {}
+        for field in ("a_only", "c_v1", "historical_c_v2", "c_v3", "c_v1_plus_gpt_v1", "c_v3_plus_gpt_v2"):
+            present = [row for row in group if row[field] is not None]
+            eligibility = {
+                "a_only": lambda row: True, "c_v3": lambda row: row["v3_eligible"],
+                "c_v1_plus_gpt_v1": lambda row: row["legacy_eligible"],
+                "c_v3_plus_gpt_v2": lambda row: row["final_eligible"],
+            }.get(field, lambda row: row[field] >= 65)
+            eligible = [row for row in present if eligibility(row)]
+            scored_buckets = {}
+            for bucket in sorted({_score_bucket(row[field]) for row in present}):
+                scored_buckets[bucket] = _v3_outcomes([row for row in present if _score_bucket(row[field]) == bucket])
+            variants[field] = {
+                "score_coverage": len(present), "eligible": len(eligible),
+                "eligibility_rate_among_scored": len(eligible) / len(present) if present else None,
+                "paths_by_score_bucket": scored_buckets, "eligible_paths": _v3_outcomes(eligible),
+            }
+        matched = [row for row in group if row["matched"] and row["c_v1"] is not None and row["c_v3"] is not None]
+        matched_combined = [row for row in matched
+                            if row["c_v1_plus_gpt_v1"] is not None and row["c_v3_plus_gpt_v2"] is not None]
+        strata = {}
+        v3 = [row for row in group if row["version"] == C_V3_VERSION]
+        for key in ("stage", "korea_hour", "volatility_atr10_pct", "sector_coverage", "downside_bucket", "chase_bucket"):
+            strata[key] = {bucket: _v3_outcomes([row for row in v3 if row[key] == bucket])
+                           for bucket in sorted({row[key] for row in v3})}
+        result[name] = {
+            "candidates": len(group), "variants": variants, "v3_strata": strata,
+            "c_v1_vs_c_v3_same_reference": {
+                "pairs": len(matched),
+                "mean_score_change": fmean(row["c_v3"] - row["c_v1"] for row in matched) if matched else None,
+                "c_v1_eligible": _v3_outcomes([row for row in matched if row["c_v1"] >= 65]),
+                "c_v3_eligible": _v3_outcomes([row for row in matched if row["v3_eligible"]]),
+            },
+            "gpt_combined_same_reference": {
+                "pairs": len(matched_combined),
+                "legacy_eligible": _v3_outcomes([row for row in matched_combined if row["legacy_eligible"]]),
+                "shadow_eligible": _v3_outcomes([row for row in matched_combined if row["final_eligible"]]),
+            },
+            "v3_status_counts": dict(Counter(row["analysis"] or "unavailable" for row in v3)),
+            "v3_gpt_completion_rate": sum(row["gpt_scored"] for row in v3) / len(v3) if v3 else None,
+            "v3_latency": _latency([row["duration"] for row in v3 if row["duration"] is not None]),
+            "v3_api_usage": _usage_stats([row["usage"] for row in v3 if row["usage"]]),
+            "v3_kis_requests": sum(row["performance"].get("kis_request_count", 0) for row in v3),
+        }
+    return {"version": "pr145-c-v3-summary-1", "holdout_from_kst": evaluation_from.isoformat(),
+            "outcome_basis": "theoretical_price_path", **result}
+
+
 def _date_argument(value: str) -> date:
     try:
         parsed = date.fromisoformat(value)
@@ -552,6 +722,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--final-min-score", type=_score_argument, default=65)
     parser.add_argument("--passed-only", action="store_true")
     parser.add_argument("--v2-summary", type=Path, help="Optional JSON path for fixed-gate V2 comparisons")
+    parser.add_argument("--c-v3-fields", action="store_true", help="Append versioned C V3 fields")
+    parser.add_argument("--c-v3-summary", type=Path, help="Optional JSON path for C V3 chronological outcomes")
     parser.add_argument("--usage-summary", type=Path, help="Optional JSON path for daily/monthly KST usage estimates")
     parser.add_argument("--evaluation-from", type=_date_argument, help="First day of the chronological holdout")
     return parser
@@ -595,11 +767,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     label = _date_filters(parser, args)
     paths = _output_paths(parser, args, label)
-    if args.v2_summary and args.evaluation_from is None:
-        parser.error("--v2-summary requires --evaluation-from")
-    if args.v2_summary and (args.passed_only or args.official_only):
-        parser.error("--v2-summary requires unfiltered candidate coverage")
-    summary_paths = [path for path in (args.v2_summary, args.usage_summary) if path is not None]
+    if (args.v2_summary or args.c_v3_summary) and args.evaluation_from is None:
+        parser.error("Comparison summaries require --evaluation-from")
+    if (args.v2_summary or args.c_v3_summary) and (args.passed_only or args.official_only):
+        parser.error("Comparison summaries require unfiltered candidate coverage")
+    summary_paths = [path for path in (args.v2_summary, args.c_v3_summary, args.usage_summary) if path is not None]
     if len({path.resolve() for path in [*paths, *summary_paths]}) != len(paths) + len(summary_paths):
         parser.error("Each summary must use a separate output file")
     if args.usage_summary and (args.passed_only or args.official_only):
@@ -636,6 +808,12 @@ def main(argv: list[str] | None = None) -> int:
             args.v2_summary.parent.mkdir(parents=True, exist_ok=True)
             with args.v2_summary.open("w", encoding="utf-8", newline="\n") as handle:
                 json.dump(v2_comparisons(rows, args.evaluation_from), handle, ensure_ascii=False,
+                          indent=2, allow_nan=False)
+                handle.write("\n")
+        if args.c_v3_summary:
+            args.c_v3_summary.parent.mkdir(parents=True, exist_ok=True)
+            with args.c_v3_summary.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(v3_comparisons(rows, args.evaluation_from), handle, ensure_ascii=False,
                           indent=2, allow_nan=False)
                 handle.write("\n")
         if args.usage_summary:

@@ -3,6 +3,7 @@
 All DB writes use independent SQLite copies; every broker response is fake.
 Set AUTO_INVEST_DIAGNOSTIC_CLONE to an existing backup to replay its orders.
 """
+from contextlib import closing
 from datetime import UTC, datetime
 import hashlib
 import json
@@ -305,9 +306,9 @@ def test_operational_backup_reconciles_19_and_diagnoses_13_in_separate_copy(tmp_
     source = Path(path).resolve()
     before = hashlib.sha256(source.read_bytes()).hexdigest()
     copy = tmp_path / 'operational_copy.db'
-    with sqlite3.connect(source.as_uri() + '?mode=ro', uri=True) as src:
+    with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as src:
         src.execute('PRAGMA query_only=ON')
-        with sqlite3.connect(copy) as dst:
+        with closing(sqlite3.connect(copy)) as dst, dst:
             src.backup(dst)
     engine = create_engine(f'sqlite:///{copy.as_posix()}')
     try:

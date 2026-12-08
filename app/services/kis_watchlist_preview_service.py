@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from openai import APIError, APITimeoutError, OpenAI
+from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 
 from app.brokers.kis_client import KisClient, to_float
 from app.config import get_settings
@@ -56,6 +56,8 @@ from app.services.profile_universe_service import profile_price_exclusion_reason
 from app.services.quant_signal_service import QuantSignalService
 from app.services.runtime_setting_service import RuntimeSettingService
 from app.services.kis_gpt_shadow_service import ShadowSnapshot, production_gpt_request, schedule_snapshot, shadow_worker
+from app.services.kis_shadow_quote import shadow_quote
+from app.services.reversal_quant_v3_service import C_SCORE_VERSION
 from app.services.kis_gpt_usage import KST, V1_PROMPT_VERSION, V1_SCORE_VERSION, read_pricing, usage_record
 from app.services.kis_stop_loss_aware_feature_service import timestamp as shadow_timestamp
 from app.services.technical_indicator_service import (
@@ -109,6 +111,7 @@ class KisGptPreview:
     gpt_analysis_status: str = "not_run"
     gpt_analysis_reason: str | None = None
     request_usage: dict[str, Any] | None = None
+    gpt_completion_reason: str | None = None
 
 
 class KisWatchlistPreviewService:
@@ -190,6 +193,9 @@ class KisWatchlistPreviewService:
             if decision_timestamp is not None
             else datetime.now(ZoneInfo("Asia/Seoul"))
         )
+        snapshot_clock = getattr(self.market_data_snapshot_service, "now_provider", None)
+        scan_started_at = (shadow_timestamp(snapshot_clock()) if callable(snapshot_clock) else None)
+        scan_started_at = scan_started_at or datetime.now(ZoneInfo("Asia/Seoul"))
         market_regime_context = get_run_market_regime_context(db, decision_timestamp)
         preview_started = time.perf_counter()
         self.market_data_snapshot_service.reset_run_stats()
@@ -273,13 +279,16 @@ class KisWatchlistPreviewService:
                 if max_price_krw is not None and max_price_krw > 0
                 else effective_max_candidate_price
             )
+        data_collection_ms = 0.0
         for raw in configured_symbols:
             check_scheduler_task_active()
             raw_symbol = self.profile_service.normalize_symbol(raw.get("symbol"), "KR")
+            read_started = time.perf_counter()
             market_snapshot = self.market_data_snapshot_service.snapshot(
                 raw_symbol,
                 daily_limit=120,
             )
+            data_collection_ms += (time.perf_counter() - read_started) * 1000
             market_snapshots[raw_symbol] = market_snapshot
             item = self._preview_symbol(
                 raw,
@@ -320,7 +329,9 @@ class KisWatchlistPreviewService:
             quote_snapshots=quote_snapshots,
         )
         market_context_summary = self.market_context_service.summary(market_context)
+        ranking_started = time.perf_counter()
         quant_ranked_candidates = self._rank_quant_candidates(quant_items)
+        a_ranking_ms = (time.perf_counter() - ranking_started) * 1000
         runtime_quant_ranked_candidates = list(quant_ranked_candidates)
         for runtime_rank, item in enumerate(runtime_quant_ranked_candidates, start=1):
             item["runtime_quant_rank"] = runtime_rank
@@ -376,12 +387,26 @@ class KisWatchlistPreviewService:
         shadow_run_key = None
         v2_status = None
         if v2_schedule and v2_schedule["gpt_v2_shadow_enabled"] and quant_ranked_candidates:
-            shadow_run_key = f"kis_ab_v2_{uuid.uuid4().hex}"
+            shadow_run_key = f"kis_ab_v3_{uuid.uuid4().hex}"
             try:
+                freeze_wall = shadow_timestamp(snapshot_clock()) if callable(snapshot_clock) else None
+                freeze_wall = freeze_wall or datetime.now(ZoneInfo("Asia/Seoul"))
+                # A supplied historical as-of remains pinned. Wall times from a
+                # later replay cannot become evidence for that analysis.
+                live_capture = 0 <= (scan_started_at - decision_timestamp).total_seconds() <= 60
+                shadow_cutoff = freeze_wall if live_capture and freeze_wall >= scan_started_at else decision_timestamp
+                if shadow_cutoff != decision_timestamp:
+                    v2_schedule = schedule_snapshot(
+                        schedule_profile, shadow_cutoff, profile_snapshot_context.get("scheduler_slot"),
+                        self.session_service.get_session_status("KR", now=shadow_cutoff),
+                        user_scheduled=v2_schedule["stop_loss_monitoring_mode"] == "profile_slots",
+                    )
                 shared = self._gpt_shadow_snapshot(
                     shadow_run_key, v2_schedule, runtime_a_top5, market_snapshots,
                     intraday_snapshots_by_symbol, market_context_summary, market_regime_diagnostics(market_regime_context),
                     decision_timestamp, preview_started, a_quant_scan_finished,
+                    cutoff=shadow_cutoff, scan_started_at=scan_started_at, freeze_wall=freeze_wall,
+                    data_collection_ms=data_collection_ms, a_ranking_ms=a_ranking_ms,
                 )
                 v2_status = "pending" if worker.submit(shared, db.get_bind()) else "skipped_capacity"
             except Exception:
@@ -523,6 +548,7 @@ class KisWatchlistPreviewService:
                 else:
                     if str(item.get("gpt_analysis_status") or "").strip().lower() == "completed":
                         item["gpt_analysis_status"] = "failed"
+                        item["gpt_completion_reason"] = "gpt_missing_required_scores"
                         item["gpt_analysis_reason"] = (
                             item.get("gpt_analysis_reason")
                             or "GPT scores were incomplete."
@@ -1058,6 +1084,9 @@ class KisWatchlistPreviewService:
         if shadow_run_key:
             payload["gpt_shadow"] = {
                 "run_key": shadow_run_key, "status": v2_status, "shadow_only": True,
+                "c_score_version": C_SCORE_VERSION,
+                "failure_reason": {"skipped_capacity": "shadow_run_capacity_or_storage_unavailable",
+                                   "failed": "shadow_worker_enqueue_failed"}.get(v2_status),
                 "effective_schedule_snapshot": v2_schedule,
                 "a_top_symbols": [item["symbol"] for item in runtime_a_top5],
                 "v2_completion_is_independent": True,
@@ -1085,42 +1114,57 @@ class KisWatchlistPreviewService:
 
     @staticmethod
     def _gpt_shadow_snapshot(run_key, schedule, candidates, quotes, intraday, market_context,
-                             market_regime, decision, started, a_finished):
+                             market_regime, decision, started, a_finished, *, cutoff=None,
+                             scan_started_at=None, freeze_wall=None, data_collection_ms=None, a_ranking_ms=None):
+        cutoff = cutoff or decision
+        snapshot_started = time.perf_counter()
+        slot = schedule.get("scheduler_slot")
+        scheduled_slot = shadow_timestamp(f"{decision.date()}T{slot}") if slot else None
         frozen_candidates = []
         for rank, item in enumerate(candidates, 1):
             symbol = item["symbol"]
             quote_snapshot = quotes.get(symbol, {})
             quote = quote_snapshot.get("quote") or {}
-            captured_at = shadow_timestamp(quote_snapshot.get("captured_at"))
-            raw_quote_time = quote.get("timestamp")
-            quote_time = shadow_timestamp(raw_quote_time) if len(str(raw_quote_time)) > 10 else None
-            # Time-only quotes have no verified session date.
-            point_in_time = bool(captured_at and quote_time and
-                                 quote_time.date() == decision.date() and quote_time <= decision)
+            provenance = shadow_quote(quote_snapshot, schedule, cutoff)
+            minute = intraday.get(symbol, {})
             frozen_candidates.append({
                 "symbol": symbol, "name": quote.get("name"),
                 "name_source": "kis_quote" if quote.get("name") else None,
                 "a_rank": rank, "a_score": item.get("quant_buy_score"),
                 "price": item.get("current_price"), "proposed_entry_price": item.get("entry_price"),
-                "captured_at": quote_snapshot.get("captured_at"), "point_in_time_quote": point_in_time,
-                "quote_at": quote_time.isoformat() if quote_time else None,
+                "captured_at": quote_snapshot.get("captured_at"), **provenance,
+                "daily_received_at": quote_snapshot.get("daily_received_at"),
+                "minute_received_at": (minute.get("metadata") or {}).get("received_at"),
+                "minute_observed": bool(minute),
+                "daily_observed": bool(quote_snapshot.get("daily_received_at")),
+                "minute_observed": bool(minute),
+                "daily_observed": bool(quote_snapshot.get("daily_received_at")),
                 "daily_source": quote_snapshot.get("daily_bars_source"),
                 "daily_price_basis": quote_snapshot.get("daily_price_basis"),
-                "known_daily_adjusted": bool(captured_at and captured_at.date() == decision.date()
+                "known_daily_adjusted": bool(quote_snapshot.get("daily_received_at")
                                              and quote_snapshot.get("daily_price_basis") == "kis_adjusted"),
-                "bid": quote.get("bid") if point_in_time else None,
-                "ask": quote.get("ask") if point_in_time else None,
+                "bid": quote.get("bid") if provenance["quote_timestamp_verified"] else None,
+                "ask": quote.get("ask") if provenance["quote_timestamp_verified"] else None,
                 "daily": quote_snapshot.get("daily_bars") or [],
-                "minute": intraday.get(symbol, {}).get("bars") or [],
+                "minute": minute.get("shadow_bars", minute.get("bars")) or [],
             })
         frozen_at = time.perf_counter()
         content = json.dumps({
             "schedule": schedule, "candidates": frozen_candidates, "market_context": market_context,
             "market_regime": market_regime,
+            "timing": {"scheduled_slot_at": scheduled_slot.isoformat() if scheduled_slot else None,
+                       "scan_started_at": scan_started_at.isoformat() if scan_started_at else None,
+                       "production_decision_at": decision.isoformat(), "shadow_decision_at": cutoff.isoformat(),
+                       "candidate_feature_cutoff": cutoff.isoformat(),
+                       "snapshot_frozen_at": freeze_wall.isoformat() if freeze_wall else None},
             "performance": {"shared_snapshot_ms": round((frozen_at - started) * 1000, 2),
+                            "production_data_collection_ms": round(data_collection_ms, 2)
+                                if data_collection_ms is not None else None,
+                            "a_ranking_ms": round(a_ranking_ms, 2) if a_ranking_ms is not None else None,
+                            "snapshot_construction_ms": round((frozen_at - snapshot_started) * 1000, 2),
                             "a_quant_scan_ms": round((a_finished - started) * 1000, 2)},
         }, ensure_ascii=False, default=str)
-        return ShadowSnapshot(run_key, decision, started, frozen_at, content)
+        return ShadowSnapshot(run_key, cutoff, started, frozen_at, content)
 
     def _run_shadow_b(
         self,
@@ -1187,10 +1231,15 @@ class KisWatchlistPreviewService:
                         or (market_session or {}).get('regular_close')
                         or '15:30'
                     ),
+                    **({"include_shadow_rows": True}
+                       if intraday_snapshots_by_symbol is not None
+                       and isinstance(self.market_data_snapshot_service, MarketDataSnapshotService) else {}),
                 )
+                shadow_rows = intraday_metadata.pop('_shadow_rows', intraday_bars)
                 if intraday_snapshots_by_symbol is not None:
                     intraday_snapshots_by_symbol[symbol] = {
                         'bars': intraday_bars,
+                        'shadow_bars': shadow_rows,
                         'metadata': intraday_metadata,
                     }
                 if intraday_metadata.get('validation_status') == 'stale_intraday':
@@ -1823,6 +1872,7 @@ class KisWatchlistPreviewService:
             **({"gpt_v1_usage": gpt.request_usage} if gpt.request_usage is not None else {}),
             "gpt_analysis_status": gpt_analysis_status,
             "gpt_analysis_reason": gpt_analysis_reason,
+            "gpt_completion_reason": gpt.gpt_completion_reason,
             "event_risk": event_risk,
             "warnings": _dedupe(warnings),
             "block_reasons": _dedupe(block_reasons),
@@ -2009,6 +2059,7 @@ class KisWatchlistPreviewService:
             confidence=gpt.confidence,
             gpt_analysis_status=gpt.gpt_analysis_status,
             gpt_analysis_reason=gpt.gpt_analysis_reason,
+            gpt_completion_reason=gpt.gpt_completion_reason,
             request_usage=gpt.request_usage,
         )
 
@@ -2625,6 +2676,7 @@ class KisPreviewGptAdvisor:
                 gating_notes=[f"GPT advisory unavailable; {fallback_scope} kept hold/watch."],
                 gpt_analysis_status="failed",
                 gpt_analysis_reason="OpenAI client unavailable.",
+                gpt_completion_reason="gpt_client_unavailable",
             )
 
         usage = {}
@@ -2649,8 +2701,26 @@ class KisPreviewGptAdvisor:
                 indicator_payload=indicator_payload,
                 market_session=market_session,
             )
-            return replace(result, request_usage={**usage, "status": "completed"} if usage else None)
+            missing_scores = indicator_status in SCOREABLE_INDICATOR_STATUSES and (
+                result.ai_buy_score is None or result.ai_sell_score is None
+            )
+            return replace(
+                result,
+                gpt_completion_reason="gpt_missing_required_scores" if missing_scores else "completed",
+                request_usage={**usage, "status": "incomplete_scores" if missing_scores else "completed"}
+                if usage else None,
+            )
         except Exception as exc:
+            if isinstance(exc, (APITimeoutError, TimeoutError)):
+                completion_reason = "gpt_request_timeout"
+            elif isinstance(exc, (APIConnectionError, ConnectionError)):
+                completion_reason = "gpt_transport_failure"
+            elif usage.get("status") == "received":
+                completion_reason = "gpt_invalid_structured_output"
+            elif isinstance(exc, APIError):
+                completion_reason = "gpt_api_error"
+            else:
+                completion_reason = "gpt_analysis_failed"
             fallback_scope = (
                 "quant-only KIS OHLCV preview"
                 if indicator_status in SCOREABLE_INDICATOR_STATUSES
@@ -2666,7 +2736,8 @@ class KisPreviewGptAdvisor:
                 gating_notes=[f"GPT advisory unavailable; {fallback_scope} kept hold/watch."],
                 gpt_analysis_status="failed",
                 gpt_analysis_reason=type(exc).__name__ if isinstance(exc, APIError) else _safe_error(exc),
-                request_usage={**usage, "status": "timeout" if isinstance(exc, APITimeoutError) else "failed"}
+                gpt_completion_reason=completion_reason,
+                request_usage={**usage, "status": "timeout" if completion_reason == "gpt_request_timeout" else "failed"}
                 if usage else None,
             )
 

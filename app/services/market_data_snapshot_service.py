@@ -54,8 +54,11 @@ class MarketDataSnapshotService:
         quote_error_details = daily_error_details = None
 
         self._stats['price_request_count'] += 1
+        quote_request_started_at = self._now_utc().isoformat()
+        quote_received_at = None
         try:
             quote = self.client.get_domestic_stock_price(normalized_symbol)
+            quote_received_at = self._now_utc().isoformat()
         except Exception as exc:
             quote_error = _safe_error(exc)
             from app.services.watchlist_snapshot_policy import safe_snapshot_error
@@ -81,6 +84,9 @@ class MarketDataSnapshotService:
             'quote': quote,
             'daily_bars': daily_bars,
             'captured_at': captured_at,
+            'quote_request_started_at': quote_request_started_at,
+            'quote_received_at': quote_received_at,
+            'daily_received_at': daily_metadata.get('received_at'),
             'quote_error': quote_error,
             'daily_error': daily_error,
             'quote_error_details': quote_error_details,
@@ -114,6 +120,7 @@ class MarketDataSnapshotService:
                         'daily_cache_miss': False,
                         'daily_cache_key': key,
                         'source': 'process_cache',
+                        'received_at': cached.get('received_at'),
                     }
                 self._daily_cache.pop(key, None)
 
@@ -123,12 +130,14 @@ class MarketDataSnapshotService:
             normalized_symbol,
             limit=max(1, int(limit or 120)),
         )
+        received_at = self._now_utc().isoformat()
         if not _valid_daily_bars(bars):
             return list(bars or []), {
                 'daily_cache_hit': False,
                 'daily_cache_miss': True,
                 'daily_cache_key': key,
                 'source': 'kis',
+                'received_at': received_at,
             }
 
         with self._daily_cache_lock:
@@ -136,12 +145,14 @@ class MarketDataSnapshotService:
                 'bars': copy.deepcopy(list(bars)),
                 'stored_monotonic': now_monotonic,
                 'trading_date': key[-1],
+                'received_at': received_at,
             }
         return list(bars), {
             'daily_cache_hit': False,
             'daily_cache_miss': True,
             'daily_cache_key': key,
             'source': 'kis',
+            'received_at': received_at,
         }
 
     def get_intraday_bars(
@@ -155,6 +166,7 @@ class MarketDataSnapshotService:
         regular_open: str = '09:00',
         regular_close: str = '15:30',
         max_freshness_seconds: float = INTRADAY_MAX_FRESHNESS_SECONDS,
+        include_shadow_rows: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         self._stats['intraday_request_count'] += 1
         normalized_symbol = str(symbol or '').strip().upper()
@@ -164,6 +176,7 @@ class MarketDataSnapshotService:
             as_of=as_of,
             limit=max(1, int(limit or 600)),
         )
+        received_at = self._now_utc().isoformat()
         read_metadata = getattr(self.client, '_last_intraday_read_metadata', {})
         if not isinstance(read_metadata, dict):
             read_metadata = {}
@@ -197,8 +210,12 @@ class MarketDataSnapshotService:
             'intraday_page_count': page_count,
             'requested_session_date': read_metadata.get('requested_session_date'),
             'requested_start_time': read_metadata.get('requested_start_time'),
+            'received_at': received_at,
         }
         metadata.update(validation_metadata)
+        if include_shadow_rows:
+            raw = getattr(self.client, '_last_intraday_shadow_rows', None)
+            metadata['_shadow_rows'] = raw if isinstance(raw, list) else list(bars or [])
         self._stats['intraday_http_request_count'] += http_request_count
         self._stats['intraday_page_count'] += page_count
         return validation_bars, metadata

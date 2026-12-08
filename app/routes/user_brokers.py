@@ -150,7 +150,10 @@ def get_user_broker_account(
     user: User = Depends(require_regular_user),
     service: UserBrokerAccountService = Depends(get_user_broker_account_service),
 ):
-    return _run(lambda: service.get_broker_snapshot(db, user, provider))
+    from app.brokers.kis_balance_coordination import balance_request_source
+
+    with balance_request_source("user_dashboard", display_owner=user.id):
+        return _run(lambda: service.get_broker_snapshot(db, user, provider))
 
 
 def _run(action):
