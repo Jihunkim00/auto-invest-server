@@ -89,6 +89,28 @@ The local SQLite database file is `auto_invest.db` by default.
 
 Database initialization is handled on startup by `app.db.init_db.init_db()`.
 
+## Backend test storage
+
+Run backend tests with isolated SQLite databases and the external transport guard.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest app/tests -p app.tests.no_external_transport
+```
+
+Each pytest process gets a unique directory under `.tmp_pytest_auto_invest/managed-v1` for its order database, KIS history cache, logs, and pytest scratch files. With `--basetemp`, pytest creates a private run directory under the supplied parent, which can be on another drive. The workspace maintenance command handles the default workspace location. Use `PR140_REPLAY_SOURCE_DB` to select an existing immutable evidence snapshot for historical replays. Keep originals outside the managed test area.
+
+Successful cases release their SQLite copies after teardown. Successful sessions release remaining disposable artifacts, including the fixture copies of replay seeds. Failed-run diagnostics are eligible for cleanup after seven days, and managed debug logs after 14 days. Locked files and SQLite databases with sidecars stay in place for a later review. Existing replay snapshots, production data, ABC exports, and older unmarked test directories are outside the cleanup scope.
+
+When adding a fixture that creates a new SQLite filename, register the test-only basename in `app/tests/support/test_storage.py` so cleanup can recognize it.
+
+The test preflight checks the volume that hosts the chosen test directory. It uses a 512 MiB free-space floor and a larger estimate when a historical replay needs it. Set `AUTO_INVEST_TEST_MIN_FREE_MIB` to change the floor. A failed preflight leaves existing files in place.
+
+```powershell
+.\scripts\workspace_maintenance.ps1           # Read-only disk and artifact report
+.\scripts\workspace_maintenance.ps1 -Json     # Machine-readable preview
+.\scripts\workspace_maintenance.ps1 -Cleanup  # Explicit retention cleanup
+```
+
 ## KIS safety lifecycle
 
 - Operations readiness: `/ops/production-readiness` is read-only and reports

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+from contextlib import closing
 from datetime import UTC
 
 import pytest
@@ -79,7 +80,7 @@ def replay(evidence, tmp_path, monkeypatch, request, report_dir):
 def test_rewind_restores_recorded_state_without_changing_a_later_source(evidence, tmp_path):
     source = tmp_path / 'later-source.db'
     backup(evidence.seed, source)
-    with sqlite3.connect(source) as db:
+    with closing(sqlite3.connect(source)) as db, db:
         profile = parsed(db.execute('SELECT settings_json FROM strategy_profiles WHERE id=5').fetchone()[0])
         profile['capital'].update(fixed_budget=180000, initial_budget_krw=180000, max_order_notional_krw=180000)
         db.execute('UPDATE strategy_profiles SET settings_json=? WHERE id=5', (json.dumps(profile),))
