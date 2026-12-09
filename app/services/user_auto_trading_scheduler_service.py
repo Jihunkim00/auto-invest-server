@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from app.brokers.kis_balance_coordination import balance_request_source
-from app.services.position_exit_check_policy import SCHEDULED_SLOT_POLICY
-from app.services.position_exit_checkpoint_service import ExitCheckContext, record_exit_checks, slot_due_at
+from app.services.position_exit_check_policy import SCHEDULED_SLOT_POLICY, user_position_exit_policy
+from app.services.position_exit_checkpoint_service import ExitCheckContext, enqueue_exit_checks, slot_due_at
+from app.services.user_exit_observer import invalidate_scheduled_snapshot
 
 import json
 import logging
@@ -38,7 +39,6 @@ from app.services.scheduler_task_supervisor import check_scheduler_watchlist_rea
 from app.services.calendar_gap_risk_service import CalendarGapRiskService
 from app.services.automation_profile_service import AutomationProfileService
 from app.services.automation_profile_watchlist_service import AutomationProfileWatchlistService
-from app.services.kis_dry_run_risk_service import position_exit_threshold_reasons
 from app.services.kis_payload_sanitizer import sanitize_kis_text
 from app.services.kis_watchlist_preview_service import normalize_symbol_identity
 from app.services.kis_a_top5_score_gate import (
@@ -481,23 +481,7 @@ class UserPositionManagementService:
                 'positions': positions,
             }
 
-        normalized_position = {
-            **position,
-            'qty': position.get('qty') or position.get('quantity') or position.get('hldg_qty'),
-            'avg_entry_price': position.get('avg_entry_price')
-            or position.get('avg_price')
-            or position.get('average_price')
-            or position.get('pchs_avg_pric'),
-        }
-        exit_settings = _profile_exit_settings(profile)
-        threshold_reasons, diagnostics = position_exit_threshold_reasons(
-            normalized_position,
-            stop_loss_threshold=exit_settings.get('stop_loss_pct'),
-            take_profit_threshold=exit_settings.get('take_profit_pct'),
-        )
-        diagnostics['profile_stop_loss_pct'] = exit_settings.get('stop_loss_pct')
-        diagnostics['profile_take_profit_pct'] = exit_settings.get('take_profit_pct')
-        diagnostics['threshold_source'] = 'active_automation_profile' if profile else 'legacy_defaults'
+        threshold_reasons, diagnostics = user_position_exit_policy(position, profile)
         if 'stop_loss_triggered' in threshold_reasons:
             return {
                 'action': 'sell',
@@ -1287,7 +1271,9 @@ class UserAutoTradingSchedulerService:
                 finish_trace(trace, {'result': 'failed', 'reason': str(exc)})
                 exc.run_diagnostics = trace
                 if checkpoint is not None and failed_stage in {'account_snapshot', 'position_management'}:
-                    record_exit_checks(db, checkpoint, {
+                    if failed_stage == 'account_snapshot':
+                        invalidate_scheduled_snapshot(db, kwargs['user'].id)
+                    enqueue_exit_checks(db, checkpoint, {
                         'status': 'error', 'reason': safe_failure.get('error_type') or type(cause).__name__,
                         'read_failure': safe_failure,
                         'retry_status': 'retryable' if retryable_kis_account_snapshot_error(exc) else None,
@@ -1332,7 +1318,7 @@ class UserAutoTradingSchedulerService:
                                              if p.get('symbol') == selected_symbol), {})
             if str(observed.get('action') or '').lower() == 'sell':
                 observed['execution'] = result
-            record_exit_checks(db, checkpoint, observed,
+            enqueue_exit_checks(db, checkpoint, observed,
                                snapshot_reliable=(trace.get('account_snapshot') or {}).get('positions_reliable'),
                                open_orders_reliable=observed.get('open_orders_reliable'))
         return result
@@ -1553,7 +1539,7 @@ class UserAutoTradingSchedulerService:
                         'gating_notes': list(calendar_gap_risk.get('gating_notes') or []),
                     },
                 )
-        with _scheduler_stage('canonical_analysis'):
+        with _scheduler_stage('canonical_analysis'), balance_request_source('user_entry_scan'):
             candidates = self._select_candidates(
                 db,
                 user=user,
@@ -2898,18 +2884,6 @@ class UserAutoTradingSchedulerService:
             failure_stage=details['failure_stage'],
             failure_diagnostics=details,
         )
-
-
-def _profile_exit_settings(profile: dict[str, Any] | None) -> dict[str, float | None]:
-    source = profile if isinstance(profile, dict) else {}
-    settings = source.get('effective_settings')
-    settings = settings if isinstance(settings, dict) else source.get('settings')
-    settings = settings if isinstance(settings, dict) else {}
-    exit_settings = settings.get('exit') if isinstance(settings.get('exit'), dict) else {}
-    return {
-        'stop_loss_pct': _number(exit_settings.get('stop_loss_pct')) or None,
-        'take_profit_pct': _number(exit_settings.get('take_profit_pct')) or None,
-    }
 
 
 def _json_object(raw: str | None) -> dict[str, Any]:

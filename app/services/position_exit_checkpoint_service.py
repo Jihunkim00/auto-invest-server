@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import logging
 import math
+import queue
 import re
 import sqlite3
 import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +31,15 @@ _TOKEN = re.compile(r'[a-zA-Z_][a-zA-Z0-9_:.-]{0,79}\Z')
 _SYMBOL = re.compile(r'[A-Z0-9]{6}\Z')
 _DUPLICATE = {'duplicate_open_sell_order', 'duplicate_open_order', 'order_status_unverified',
               'previous_attempt_submit_or_sync_pending'}
+_jobs = queue.PriorityQueue(maxsize=128)
+_writer_lock = threading.Lock()
+_writer = None
+_sequence = 0
+_dropped = 0
+_next_drop_log = 0.0
+_written = 0
+_write_ms = 0.0
+_busy_retries = 0
 
 
 @dataclass(frozen=True)
@@ -57,22 +69,171 @@ def record_exit_checks(db, context: ExitCheckContext, result: dict, *, snapshot_
                        open_orders_reliable=None, completed_at=None) -> None:
     """Write a bounded batch without flushing, committing or rolling back the trading session."""
     try:
-        bind = db.get_bind()
-        engine = getattr(bind, 'engine', bind)
-        database = engine.url.database
-        if engine.dialect.name != 'sqlite' or not database or database == ':memory:' or database.startswith('file:'):
-            return
-        path = Path(database).resolve()
-        with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=.025)) as conn, conn:
-            conn.row_factory = sqlite3.Row
-            rows = _build_rows(conn, context, result, snapshot_reliable, open_orders_reliable,
-                               completed_at or datetime.now(UTC))
-            fields = ','.join(rows[0])
-            placeholders = ','.join('?' for _ in rows[0])
-            conn.executemany(f'INSERT INTO position_exit_check_events ({fields}) VALUES ({placeholders}) '
-                             'ON CONFLICT(id) DO NOTHING', [tuple(row.values()) for row in rows])
+        if database := checkpoint_database(db):
+            _write(database, lambda conn: _build_rows(
+                conn, context, result, snapshot_reliable, open_orders_reliable, completed_at or datetime.now(UTC)))
     except Exception as exc:
         _report_failure(exc)
+
+
+def checkpoint_database(db):
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    database = engine.url.database
+    if engine.dialect.name == 'sqlite' and database and database != ':memory:' and not database.startswith('file:'):
+        return database
+    return None
+
+
+def enqueue_exit_checks(db, context, result, *, snapshot_reliable=None, open_orders_reliable=None):
+    """Hand off post-decision evidence without passing a trading session to the writer."""
+    try:
+        if not (database := checkpoint_database(db)):
+            return
+        completed = datetime.now(UTC)
+        facts = _checkpoint_facts(result)
+        context = deepcopy(context)
+        _enqueue(database, lambda conn: _build_rows(
+            conn, context, facts, snapshot_reliable, open_orders_reliable, completed), priority=0)
+    except Exception as exc:
+        _report_failure(exc)
+
+
+def enqueue_observer_checks(database, rows):
+    if database and rows:
+        return _enqueue(database, lambda _conn: rows, priority=1)
+    return False
+
+
+def _checkpoint_facts(result, *, batch=True):
+    names = ('symbol', 'scheduled_due_at', 'next_exit_check_at', 'decision_at', 'evaluation_completed_at',
+             'lifecycle_id', 'entry_order_id', 'exit_order_id', 'related_order_id', 'order_id', 'trade_run_id',
+             'run_id', 'status', 'result', 'action', 'recommended_action', 'reason', 'exit_reason', 'risk_reason',
+             'block_reason', 'execution_reason', 'exit_trigger', 'threshold_source', 'stop_loss_pct',
+             'take_profit_pct', 'stop_loss_threshold_pct', 'take_profit_threshold_pct', 'stop_loss_threshold',
+             'take_profit_threshold', 'entry_price', 'current_price', 'unrealized_pl_pct', 'price_event_at',
+             'price_received_at', 'price_event_time_verified', 'submitted', 'real_order_submitted',
+             'broker_submit_called', 'position_qty', 'quantity', 'cost_basis', 'entry_time', 'entry_time_source',
+             'quote_reliable', 'retry_status', 'execution_authority', 'execution_action', 'attempt_id',
+             'open_orders_reliable')
+    facts = {name: value for name in names if isinstance(
+        value := result.get(name), (str, int, float, bool, datetime))}
+    groups = {
+        'position': ('avg_price', 'avg_entry_price', 'current_price', 'price_event_at', 'price_received_at',
+                     'quantity', 'qty', 'available_quantity'),
+        'exit_diagnostics': ('stop_loss_threshold_pct', 'take_profit_threshold_pct', 'unrealized_pl_pct',
+                             'cost_basis', 'threshold_source'),
+        'original_lifecycle_thresholds': ('stop_loss_threshold_pct', 'take_profit_threshold_pct'),
+        'run': ('run_id',), 'retry': ('status',),
+        'read_failure': ('read_operation', 'http_status', 'msg_cd', 'error_type'),
+    }
+    for group, fields in groups.items():
+        if isinstance(values := result.get(group), dict):
+            facts[group] = {name: value for name in fields if isinstance(
+                value := values.get(name), (str, int, float, bool, datetime))}
+    if batch:
+        for name in ('guarded_live_exit', 'execution', 'sell_result'):
+            if isinstance(value := result.get(name), dict):
+                facts[name] = _checkpoint_facts(value, batch=False)
+                if isinstance(safety := value.get('safety'), dict) and isinstance(
+                        failure := safety.get('read_failure'), dict):
+                    facts[name]['safety'] = _checkpoint_facts({'read_failure': failure}, batch=False)
+        if isinstance(items := result.get('items'), list):
+            facts['items'] = [_checkpoint_facts(item) for item in items[:64] if isinstance(item, dict)]
+            if len(items) > 64:
+                _report_drop(len(items) - 64)
+    return facts
+
+
+def _enqueue(database, build_rows, *, priority):
+    global _sequence, _writer
+    with _writer_lock:
+        if priority == 0 or _jobs.qsize() < 16:
+            _sequence += 1
+            try:
+                _jobs.put_nowait((priority, _sequence, database, build_rows))
+            except queue.Full:
+                pass
+            else:
+                if _writer is None or not _writer.is_alive():
+                    _writer = threading.Thread(target=_write_pending, name='exit-checkpoint-writer', daemon=True)
+                    _writer.start()
+                return True
+    _report_drop(1)
+    return False
+
+
+def _write_pending():
+    global _written, _write_ms
+    while True:
+        _, _, database, build_rows = _jobs.get()
+        started = time.perf_counter()
+        try:
+            _write_with_busy_retry(database, build_rows)
+            with _writer_lock:
+                _written += 1
+        except Exception as exc:
+            _report_failure(exc)
+        finally:
+            with _writer_lock:
+                _write_ms = round((time.perf_counter() - started) * 1000, 3)
+            _jobs.task_done()
+
+
+def _write_with_busy_retry(database, build_rows):
+    global _busy_retries
+    for delay in (.025, .075):
+        try:
+            _write(database, build_rows)
+            return
+        except sqlite3.OperationalError as exc:
+            if (getattr(exc, 'sqlite_errorcode', 0) & 255) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise
+            with _writer_lock:
+                _busy_retries += 1
+            time.sleep(delay)
+    _write(database, build_rows)
+
+
+def _write(database, build_rows):
+    path = Path(database).resolve()
+    with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=.025)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        rows = build_rows(conn)
+        fields = ','.join(rows[0])
+        placeholders = ','.join('?' for _ in rows[0])
+        conn.executemany(f'INSERT INTO position_exit_check_events ({fields}) VALUES ({placeholders}) '
+                         'ON CONFLICT(id) DO NOTHING', [tuple(row.values()) for row in rows])
+
+
+def checkpoint_writer_status():
+    with _writer_lock:
+        return {'queued_batches': _jobs.qsize(), 'written_batches': _written,
+                'pending_batches': _jobs.unfinished_tasks, 'failed_batches': _failure_count,
+                'busy_retries': _busy_retries, 'dropped_work': _dropped, 'last_write_ms': _write_ms}
+
+
+def wait_for_checkpoint_writer(timeout):
+    with _jobs.all_tasks_done:
+        return _jobs.all_tasks_done.wait_for(lambda: _jobs.unfinished_tasks == 0, timeout)
+
+
+@atexit.register
+def _report_shutdown():
+    if not wait_for_checkpoint_writer(.25):
+        logger.warning('Exit checkpoint writer shutdown with pending_batches=%d', _jobs.unfinished_tasks)
+
+
+def _report_drop(count):
+    global _dropped, _next_drop_log
+    with _writer_lock:
+        _dropped += count
+        now = time.monotonic()
+        if now < _next_drop_log:
+            return
+        _next_drop_log = now + 60
+        total = _dropped
+    logger.warning('Exit checkpoint writer capacity exceeded dropped_total=%d', total)
 
 
 def _report_failure(exc: Exception) -> None:
@@ -84,7 +245,8 @@ def _report_failure(exc: Exception) -> None:
             return
         _next_failure_log = now + 60
         count = _failure_count
-    logger.warning('Exit checkpoint write failed type=%s failures_total=%d', type(exc).__name__, count)
+    logger.warning('Exit checkpoint write failed type=%s sqlite_code=%s failures_total=%d',
+                   type(exc).__name__, getattr(exc, 'sqlite_errorname', None), count)
 
 
 def _build_rows(conn, context, result, reliable, open_orders_reliable, completed_at):

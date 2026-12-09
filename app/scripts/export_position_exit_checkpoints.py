@@ -14,7 +14,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.scripts.export_quant_abc_logs import _database_path, _json_object, create_read_only_engine
-from app.services.position_exit_check_policy import KST, REGULAR_MONITOR_POLICY
+from app.services.position_exit_check_policy import KST, OBSERVER_TRIGGER, REGULAR_MONITOR_POLICY
 from app.services.position_exit_checkpoint_service import _internal_id, _number, _stamp, _symbol, _token, scoped_order_fill
 
 
@@ -43,7 +43,8 @@ def read_checkpoints(connection, *, account_scope: str, start: date, end: date, 
     try:
         for event in events:
             event['evidence'] = _json_object(event.pop('evidence_json'))
-            event['provenance'] = 'persisted_observed_checkpoint'
+            event['provenance'] = ('persisted_observer_checkpoint' if event['trigger'] == OBSERVER_TRIGGER
+                                   else 'persisted_observed_checkpoint')
             if 'orders' in tables:
                 event['order_state_at_export'] = {
                     name: scoped_order_fill(database, account_scope, event['owner_user_id'], event['environment'],
@@ -57,6 +58,10 @@ def read_checkpoints(connection, *, account_scope: str, start: date, end: date, 
         events.extend(_legacy_preflights(connection, lower, upper, seen))
         events.sort(key=lambda row: (row['evaluation_started_at'] or row['persisted_at'] or '', row['id']))
     unresolved = []
+    completed = {
+        (event['profile_id'], event['lifecycle_id'], event['scheduled_due_at']): event['evaluation_completed_at']
+        for event in events if event['evidence'].get('observation', {}).get('advances_observer_due') is True
+    }
     for row in events:
         submission = row['evidence'].get('execution', {}).get('status')
         exit_order = (row.get('order_state_at_export') or {}).get('exit') or {}
@@ -68,9 +73,13 @@ def read_checkpoints(connection, *, account_scope: str, start: date, end: date, 
               and order_status not in {'FILLED', 'CANCELED', 'CANCELLED', 'REJECTED', 'EXPIRED'}):
             state = 'exit_order_unresolved'
         if state:
-            unresolved.append({'event_id': row['id'], 'start_at': row['evaluation_started_at'],
-                               'observed_until': row['evaluation_completed_at'],
-                               'next_due_at': row.get('next_due_at'), 'state': state})
+            observer_gap = row['provenance'] == 'persisted_observer_checkpoint'
+            anchor = (row['profile_id'], row['lifecycle_id'], row['scheduled_due_at'])
+            unresolved.append({'event_id': row['id'],
+                               'start_at': row['scheduled_due_at'] if observer_gap else row['evaluation_started_at'],
+                               'observed_until': completed.get(anchor) if observer_gap else row['evaluation_completed_at'],
+                               'next_due_at': row.get('next_due_at'), 'state': state,
+                               'reason': row['evidence'].get('primary_reason')})
     return {
         'schema_version': 'position-exit-checkpoints-v1',
         'account_scope': account_scope, 'from_date_kst': start.isoformat(), 'to_date_kst': end.isoformat(),
@@ -78,6 +87,7 @@ def read_checkpoints(connection, *, account_scope: str, start: date, end: date, 
         'path_coverage': 'observed_price_samples_only' if events else 'no_observations',
         'replay_policies': {
             'actual_observed_checks': {'uses_recorded_trigger_order': True, 'coverage_guaranteed': False},
+            'observer_checks': {'evaluates_observed_snapshots': True, 'represents_actual_execution': False},
             'hypothetical_standard_30m': {'evaluation': 'requires_separate_validated_price_path',
                                          'represents_actual_execution': False},
         },

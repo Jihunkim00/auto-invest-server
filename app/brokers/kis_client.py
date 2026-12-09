@@ -18,6 +18,7 @@ from app.brokers.kis_balance_coordination import (
     share_display_balance,
 )
 from app.brokers.kis_auth_manager import KisAuthManager
+from app.brokers.kis_request_diagnostics import tracked_kis_call
 from app.config import get_settings
 from app.services.kis_payload_sanitizer import (
     mask_kis_account_value,
@@ -1166,7 +1167,12 @@ class KisClient:
                             environment=self.settings.kis_env, continuation=bool(continuation),
                         ) if balance else nullcontext({})) as telemetry:
                             try:
-                                response = requests.get(url, params=params or {}, headers=headers, timeout=10)
+                                historical = (path == KIS_INTRADAY_BARS_PATH and
+                                    str((params or {}).get('FID_INPUT_DATE_1') or '99999999') <
+                                    datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%d'))
+                                response = tracked_kis_call(requests.get, url, account='admin',
+                                    app_key=self.settings.kis_app_key, environment=self.settings.kis_env,
+                                    historical=historical, params=params or {}, headers=headers, timeout=10)
                             except requests.RequestException as exc:
                                 telemetry["error_type"] = type(exc).__name__
                                 raise

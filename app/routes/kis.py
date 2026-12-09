@@ -99,6 +99,16 @@ def get_admin_order_reconciliation(db: Session = Depends(get_db), _admin=Depends
     from app.services.kis_automatic_order_reconciliation_service import KisAutomaticOrderReconciliationService
     return KisAutomaticOrderReconciliationService.status(db)
 
+@router.get('/exit-observation/diagnostics')
+def get_exit_observation_diagnostics(_admin=Depends(require_admin)):
+    from app.brokers.kis_request_diagnostics import kis_request_diagnostics
+    from app.config import get_settings
+    from app.services.position_exit_checkpoint_service import checkpoint_writer_status
+    from app.services.user_exit_observer import observer_status
+
+    return {'app_version': get_settings().app_version, 'observer': observer_status(),
+            'checkpoint_writer': checkpoint_writer_status(), 'kis_requests': kis_request_diagnostics()}
+
 
 class KisShadowExitReviewQueueActionRequest(BaseModel):
     operator_note: str | None = None

@@ -8,6 +8,7 @@ from typing import Callable
 from urllib.parse import urlparse
 
 import requests
+from app.brokers.kis_request_diagnostics import tracked_kis_call
 from sqlalchemy.orm import Session
 
 from app.brokers.base import KisAuthError, KisConfigurationError
@@ -229,8 +230,9 @@ class KisAuthManager:
         try:
             from app.services.watchlist_snapshot_policy import check_snapshot_read
             check_snapshot_read(kind="token")
-            response = requests.post(
-                url,
+            response = tracked_kis_call(
+                requests.post, url, account='admin', app_key=self.settings.kis_app_key,
+                environment=self.settings.kis_env, sensitive=(self.settings.kis_app_secret,),
                 data=json.dumps(payload),
                 headers=headers,
                 timeout=10,

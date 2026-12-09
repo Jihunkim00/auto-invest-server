@@ -258,7 +258,9 @@ class KisAutomaticOrderReconciliationService:
                         raise ReconciliationEvidenceError('history_date_out_of_supported_range')
                     if day not in histories:
                         try:
-                            histories[day] = self._history(client, day, budget)
+                            from app.brokers.kis_balance_coordination import balance_request_source
+                            with balance_request_source('order_sync'):
+                                histories[day] = self._history(client, day, budget)
                         except Exception as exc:
                             histories[day] = exc
                     if isinstance(histories[day], Exception):

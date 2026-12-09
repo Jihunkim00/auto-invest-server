@@ -31,7 +31,8 @@ from app.services.market_regime_trading_policy import market_regime_diagnostics
 from app.brokers.base import KisApiError
 from app.brokers.kis_balance_coordination import balance_order_revision, balance_request_source
 from app.services.position_exit_check_policy import REGULAR_MONITOR_POLICY, RETRY_CHECK_POLICY, SCHEDULED_SLOT_POLICY
-from app.services.position_exit_checkpoint_service import ExitCheckContext, record_exit_checks, slot_due_at
+from app.services.position_exit_checkpoint_service import ExitCheckContext, enqueue_exit_checks, slot_due_at
+from app.services.user_exit_observer import UserExitObserver, observation_owners
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_broker import KisBroker
 from app.brokers.kis_client import KisClient
@@ -611,6 +612,9 @@ class AutomationSchedulerService(SchedulerService):
                 if self._task_supervisor.launch('user-watchlist',
                     lambda slot=slot: self._run_user_watchlist_analysis_dispatcher(slot, now), timeout=600):
                     self._slot_runs.add(key)
+        if owners := observation_owners(get_settings()):
+            self._task_supervisor.launch('user-exit-observer',
+                lambda: UserExitObserver(SessionLocal, self.automation_profiles).run_once(now, owners), timeout=30)
 
     def scheduler_health(self, *, now=None):
         current = self._as_kst(now)
@@ -1088,10 +1092,11 @@ class AutomationSchedulerService(SchedulerService):
         self._entry_position_snapshot_duration_ms = 0.0
         recovery: dict[str, Any] = {}
         try:
-            result = self._run_automation_tick_impl(
-                slot_name, now, slot_claimed,
-                entry_recovery_context=recovery, **kwargs,
-            )
+            with balance_request_source('admin_entry_scan', slot=scheduled_slot):
+                result = self._run_automation_tick_impl(
+                    slot_name, now, slot_claimed,
+                    entry_recovery_context=recovery, **kwargs,
+                )
         except Exception:
             if recovery:
                 self._finish_entry_slot_recovery(
@@ -1740,7 +1745,7 @@ class AutomationSchedulerService(SchedulerService):
                 self._release_entry_position_retry(db, owned_exit_retry)
             db.close()
             if exit_observation is not None:
-                record_exit_checks(db, exit_checkpoint, exit_observation, snapshot_reliable=exit_snapshot_reliable)
+                enqueue_exit_checks(db, exit_checkpoint, exit_observation, snapshot_reliable=exit_snapshot_reliable)
 
     @staticmethod
     def _can_resume_entry_after_position_retry(job: PositionExitRetryJob) -> bool:
@@ -2653,7 +2658,7 @@ class AutomationSchedulerService(SchedulerService):
             snapshot_reliable = (False if result.get('read_failure') or result.get('snapshot_error')
                                  or monitor_reason == 'kis_exit_read_retry_pending'
                                  else True if position_state_known else None)
-            record_exit_checks(db, checkpoint, result, snapshot_reliable=snapshot_reliable)
+            enqueue_exit_checks(db, checkpoint, result, snapshot_reliable=snapshot_reliable)
             return result
         finally:
             db.close()
@@ -3709,7 +3714,7 @@ class AutomationSchedulerService(SchedulerService):
         finally:
             db.close()
             if checkpoint is not None and exit_observation is not None:
-                record_exit_checks(db, checkpoint, exit_observation, snapshot_reliable=snapshot_reliable)
+                enqueue_exit_checks(db, checkpoint, exit_observation, snapshot_reliable=snapshot_reliable)
 
     def _finish_position_exit_retry_job(
         self, db, job, result, *, now: datetime, retry_index: int,

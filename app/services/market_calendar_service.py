@@ -86,6 +86,18 @@ class MarketCalendarService:
                 return holiday
         return None
 
+    def krx_observation_hours(self, day: date, regular_open: str, regular_close: str):
+        """Use dated exchange boundaries for analytics without changing production sessions."""
+        raw = self._load_config()["markets"]["KR"]
+        date_key = day.isoformat()
+        if day.weekday() >= 5 or self.get_holiday("KR", day):
+            return None
+        for override in raw.get("history_session_overrides") or []:
+            if str(override["date"]) == date_key:
+                return time.fromisoformat(override["regular_open"]), time.fromisoformat(override["official_close"])
+        return time.fromisoformat(regular_open), time.fromisoformat(self.get_close_time_for_date(
+            "KR", day, regular_close))
+
     def krx_history_sessions_before(self, day: date, limit: int) -> list[KrxHistorySession]:
         """Resolve dated exchange phases for historical candles only."""
         raw = self._load_config()["markets"]["KR"]

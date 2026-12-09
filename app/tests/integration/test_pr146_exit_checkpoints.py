@@ -73,6 +73,7 @@ def test_admin_s1_replay_seven_regular_checks_and_earlier_retry_exit(db, monkeyp
         harness.clock.current = tick
         harness.client.positions[0]['current_price'] = price
         assert scheduler._run_position_exit_monitor_once(tick)['items'][0]['action'] == 'HOLD'
+    assert checkpoints.wait_for_checkpoint_writer(5)
     regular = db.query(PositionExitCheckEvent).filter_by(decision='hold').all()
     assert len(regular) == 7
     assert all(row.lifecycle_id == 8 and row.entry_order_id == 102 for row in regular)
@@ -106,6 +107,7 @@ def test_admin_s1_replay_seven_regular_checks_and_earlier_retry_exit(db, monkeyp
     monkeypatch.setattr(admin_scheduler, 'ProfileAwareGuardedLiveAutoExitService', FakeGuardedExit)
     assert scheduler._run_claimed_position_exit_retry_job(job_id, tick)['status'] == 'resolved_submitted'
     assert scheduler._run_claimed_position_exit_retry_job(job_id, tick)['status'] == 'skipped'
+    assert checkpoints.wait_for_checkpoint_writer(5)
     event = db.query(PositionExitCheckEvent).filter_by(trigger='admin_exit_retry').one()
     data = json.loads(event.evidence_json)
     assert (event.decision, event.attempt, event.exit_order_id) == ('sell', 1, 103)
@@ -154,12 +156,15 @@ def test_test01_three_slots_and_two_snapshot_failures(db):
         result = scheduler.run_provider_once(db, provider='kis', scheduler_slot=slot, now=stamp)
         if slot == '11:30':
             assert result['retry_pending'] == 1
+            assert checkpoints.wait_for_checkpoint_writer(5)
             clock.current = at(9, 11, 31, 3)
             assert retries[0]() == 240
+            assert checkpoints.wait_for_checkpoint_writer(5)
             clock.current = at(9, 11, 35, 5)
             assert retries[0]() is None
         else:
             assert result['items'][0]['result'] == 'HOLD'
+        assert checkpoints.wait_for_checkpoint_writer(5)
     events = db.query(PositionExitCheckEvent).all()
     unavailable = sorted((x for x in events if x.decision == 'unavailable'), key=lambda row: row.attempt)
     assert [(x.symbol, x.lifecycle_id, x.attempt) for x in unavailable] == [(None, None, 1), (None, None, 2)]
@@ -226,7 +231,7 @@ def test_append_only_isolation_verified_fill_and_export(db, tmp_path):
     assert path.read_bytes() == original
 
 
-def test_missing_table_and_write_failure_keep_existing_trade_transaction(db, tmp_path, caplog):
+def test_missing_table_and_write_failure_keep_existing_trade_transaction(db, tmp_path, caplog, monkeypatch):
     path = tmp_path / 'pre-migration.sqlite3'
     with sqlite3.connect(path) as conn:
         conn.execute('CREATE TABLE legacy (id INTEGER PRIMARY KEY)')
@@ -248,6 +253,7 @@ def test_missing_table_and_write_failure_keep_existing_trade_transaction(db, tmp
     # The pending trade transaction owns the SQLite write lock; research must use its own connection.
     db.add(order(222, '012750', 'sell', 109200))
     db.flush()
+    monkeypatch.setattr(checkpoints, '_next_failure_log', 0.0)
     checkpoints.record_exit_checks(db, context, {'status': 'skipped'}, snapshot_reliable=True)
     db.commit()
     assert db.get(OrderLog, 222).internal_status == 'FILLED'

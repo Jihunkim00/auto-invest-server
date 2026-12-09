@@ -10,6 +10,7 @@ from pathlib import Path
 import requests
 
 from app.brokers.kis_auth_manager import KisAuthManager
+from app.brokers.kis_request_diagnostics import tracked_kis_call
 from app.services.kis_corporate_event_service import dividend_events
 from app.services.kis_stop_loss_aware_feature_service import KST, MINUTE, number, timestamp
 
@@ -84,8 +85,9 @@ class KisShadowMarketData:
                         or now - max(_last_production_request, _last_shadow_request) < spacing):
                     return None, 0
                 _last_shadow_request = now
-            response = requests.get(
-                str(self.settings.kis_base_url).rstrip("/") + path,
+            response = tracked_kis_call(
+                requests.get, str(self.settings.kis_base_url).rstrip("/") + path, account='admin',
+                app_key=self.settings.kis_app_key, environment=self.settings.kis_env, research=True, historical=True,
                 params=params, headers={
                     "authorization": f"Bearer {token}", "appkey": self.settings.kis_app_key,
                     "appsecret": self.settings.kis_app_secret, "tr_id": tr_id, "custtype": "P",

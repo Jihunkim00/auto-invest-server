@@ -25,6 +25,14 @@ _order_revisions = {}
 _diagnostic_key = secrets.token_bytes(32)
 
 
+def current_request_source():
+    return _request.get()[0]
+
+
+def current_request_retry_index():
+    return _request.get()[1]
+
+
 @contextmanager
 def balance_request_source(source, *, retry_index=None, display_owner=None, operation=None, slot=None):
     _, inherited_retry, _, parent, inherited_slot = _request.get()
