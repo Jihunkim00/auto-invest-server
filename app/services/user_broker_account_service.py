@@ -316,6 +316,7 @@ class UserKisReadOnlyClient:
         balance = path == KIS_BALANCE_PATH
         telemetry = observe_balance_request(
             kis_client_cache_scope(self), token_retry_index=token_retry_index,
+            environment=self.environment,
         ) if balance else nullcontext({})
         with production_kis_request(), telemetry as details:
             try:

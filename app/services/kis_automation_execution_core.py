@@ -10,6 +10,7 @@ from typing import Any, Callable
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.brokers.kis_balance_coordination import balance_request_source
 from app.core.enums import InternalOrderStatus
 from app.core.automation_mode import automation_mode_authority
 from app.services.automation_execution_authority_service import (
@@ -198,18 +199,19 @@ class KisAutomationExecutionCore:
                 },
             )
 
-        guard = self._buy_jit_guard(
-            db,
-            order_id=order.id,
-            symbol=symbol,
-            qty=qty,
-            expected_price=expected_price,
-            max_positions=max_positions,
-            max_order_notional_krw=max_order_notional_krw,
-            min_price_krw=min_price_krw,
-            max_price_krw=max_price_krw,
-            now=now,
-        )
+        with balance_request_source('buy_submit_verification'):
+            guard = self._buy_jit_guard(
+                db,
+                order_id=order.id,
+                symbol=symbol,
+                qty=qty,
+                expected_price=expected_price,
+                max_positions=max_positions,
+                max_order_notional_krw=max_order_notional_krw,
+                min_price_krw=min_price_krw,
+                max_price_krw=max_price_krw,
+                now=now,
+            )
 
         if not guard.get("allowed"):
             return self._blocked(db, order, guard)
@@ -297,12 +299,8 @@ class KisAutomationExecutionCore:
                 },
             )
 
-        guard = self._sell_jit_guard(
-            db,
-            order_id=order.id,
-            symbol=symbol,
-            qty=qty,
-        )
+        with balance_request_source('sell_submit_verification'):
+            guard = self._sell_jit_guard(db, order_id=order.id, symbol=symbol, qty=qty)
 
         effective_qty = int(guard.get('effective_quantity') or qty)
         if guard.get('allowed') and effective_qty <= 0:

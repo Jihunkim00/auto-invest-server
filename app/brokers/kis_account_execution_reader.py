@@ -122,7 +122,8 @@ def read_account_page(*, credentials, get_token, send_get, budget, path,
             wait_started = budget.clock()
             timeout = budget.take()
             telemetry = (observe_balance_request(balance_scope, rate_wait_seconds=budget.clock() - wait_started,
-                                                 token_retry_index=attempt)
+                                                 token_retry_index=attempt, environment=environment,
+                                                 continuation=continuation == 'N')
                          if path == '/uapi/domestic-stock/v1/trading/inquire-balance' else nullcontext({}))
             with production_kis_request(), telemetry as details:
                 response = send_get(BASE_URLS[environment] + path, params=params,

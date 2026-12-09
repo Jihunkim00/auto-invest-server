@@ -30,6 +30,8 @@ from app.services.market_regime_trading_context import (
 from app.services.market_regime_trading_policy import market_regime_diagnostics
 from app.brokers.base import KisApiError
 from app.brokers.kis_balance_coordination import balance_order_revision, balance_request_source
+from app.services.position_exit_check_policy import REGULAR_MONITOR_POLICY, RETRY_CHECK_POLICY, SCHEDULED_SLOT_POLICY
+from app.services.position_exit_checkpoint_service import ExitCheckContext, record_exit_checks, slot_due_at
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_broker import KisBroker
 from app.brokers.kis_client import KisClient
@@ -1149,6 +1151,8 @@ class AutomationSchedulerService(SchedulerService):
         db = SessionLocal()
         regime_token = begin_market_regime_run(db, now or datetime.now(KST))
         owned_exit_retry = None
+        exit_observation = None
+        exit_snapshot_reliable = None
         try:
             now_kst = (now or datetime.now(KST)).astimezone(KST)
             slot = self._profile_scheduler_slot(slot_name)
@@ -1254,8 +1258,18 @@ class AutomationSchedulerService(SchedulerService):
             sync_client = getattr(self._profile_buy_scheduler_service(db), 'client', None)
             KisAutomaticOrderReconciliationService(now_provider=lambda: now_kst).reconcile_account(
                 db, client=sync_client, trigger='pre_entry')
+            exit_started_at = datetime.now(UTC)
+            exit_operation = f'{now_kst.date()}:{slot}'
+            exit_checkpoint = ExitCheckContext(
+                'admin', _safe_int(profile.get('owner_user_id')), profile, 'admin_scheduled_slot',
+                SCHEDULED_SLOT_POLICY, exit_started_at, exit_operation, slot=slot,
+                due_at=slot_due_at(now_kst, slot), environment=getattr(get_settings(), 'kis_env', None),
+                retry_job_id=owned_exit_retry.id if owned_exit_retry is not None else None,
+                attempt=int(owned_exit_retry.retry_count or 0) + 1 if owned_exit_retry is not None else retry_attempt,
+            )
             try:
-                positions = self._positions_first(db)
+                with balance_request_source('admin_entry_positions', operation=exit_operation, slot=slot):
+                    positions = self._positions_first(db)
             except Exception as exc:
                 if owned_exit_retry is not None:
                     self._release_entry_position_retry(db, owned_exit_retry)
@@ -1269,6 +1283,7 @@ class AutomationSchedulerService(SchedulerService):
                     now=now_kst,
                     error=exc,
                 )
+                exit_observation, exit_snapshot_reliable = failure, False
                 if (failure.get("read_failure") or {}).get("retryable") is True:
                     if not entry_recovery_context:
                         self._claim_entry_slot_recovery(
@@ -1304,7 +1319,7 @@ class AutomationSchedulerService(SchedulerService):
                     account_snapshot=account_snapshot,
                 )
             except Exception as exc:
-                return self._position_snapshot_failure_result(
+                exit_observation = self._position_snapshot_failure_result(
                     db,
                     profile=profile,
                     profile_id=profile_id,
@@ -1314,6 +1329,8 @@ class AutomationSchedulerService(SchedulerService):
                     error=exc,
                     read_operation="account_snapshot",
                 )
+                exit_snapshot_reliable = False
+                return exit_observation
             held_positions = list((portfolio or {}).get('broker_positions') or [])
             critical_item = next(
                 (
@@ -1351,14 +1368,15 @@ class AutomationSchedulerService(SchedulerService):
                     {"retry_index": int(owned_exit_retry.retry_count or 0) + 1}
                     if owned_exit_retry is not None else {}
                 )
-                exit_result = exit_service.run_scheduler_once(
-                    db,
-                    scheduler_slot=slot,
-                    symbol=exit_symbol,
-                    now=now_kst,
-                    exit_cycle_key=exit_cycle_key,
-                    **retry_kwargs,
-                )
+                with balance_request_source('admin_scheduled_exit', operation=exit_cycle_key, slot=slot):
+                    exit_result = exit_service.run_scheduler_once(
+                        db,
+                        scheduler_slot=slot,
+                        symbol=exit_symbol,
+                        now=now_kst,
+                        exit_cycle_key=exit_cycle_key,
+                        **retry_kwargs,
+                    )
                 if owned_exit_retry is not None:
                     self._finish_position_exit_retry_job(
                         db, owned_exit_retry, exit_result,
@@ -1391,6 +1409,8 @@ class AutomationSchedulerService(SchedulerService):
                 ),
                 'exit_retry': self._retry_job_summary(retry_job) if retry_job else None,
             }
+            exit_observation = portfolio
+            exit_snapshot_reliable = True
             exit_block_reason = str((exit_result or {}).get('block_reason') or '')
             sell_submitted = bool(
                 (exit_result or {}).get('submitted')
@@ -1719,6 +1739,8 @@ class AutomationSchedulerService(SchedulerService):
             if owned_exit_retry is not None:
                 self._release_entry_position_retry(db, owned_exit_retry)
             db.close()
+            if exit_observation is not None:
+                record_exit_checks(db, exit_checkpoint, exit_observation, snapshot_reliable=exit_snapshot_reliable)
 
     @staticmethod
     def _can_resume_entry_after_position_retry(job: PositionExitRetryJob) -> bool:
@@ -2417,6 +2439,8 @@ class AutomationSchedulerService(SchedulerService):
     ) -> dict[str, Any]:
         """Poll held positions independently and delegate SELLs to guarded execution."""
         now_kst = self._as_kst(now)
+        evaluation_started_at = datetime.now(UTC)
+        slot = f"position_exit_{now_kst.strftime('%Y%m%d_%H%M')}"
         monitor_started = time.monotonic()
         snapshot_duration_ms = 0.0
         self._last_position_exit_monitor_run_at = datetime.now(UTC)
@@ -2465,14 +2489,12 @@ class AutomationSchedulerService(SchedulerService):
             else:
                 settings_obj = get_settings()
                 kis_client = KisClient(settings_obj, KisAuthManager(settings_obj, db))
-                slot = f"position_exit_{now_kst.strftime('%Y%m%d_%H%M')}"
                 snapshot_started = time.monotonic()
                 try:
-                    broker_positions = self._load_position_exit_positions(
-                        kis_client,
-                        now=now_kst,
-                        force_refresh=True,
-                    )
+                    with balance_request_source('held_position_monitor', operation=slot, slot=slot):
+                        broker_positions = self._load_position_exit_positions(
+                            kis_client, now=now_kst, force_refresh=True,
+                        )
                     snapshot_duration_ms = max(0.0, (time.monotonic() - snapshot_started) * 1000)
                     held_position_count = _position_exit_held_position_count(
                         broker_positions
@@ -2621,6 +2643,17 @@ class AutomationSchedulerService(SchedulerService):
             self._last_position_exit_monitor_result = str(
                 result.get("reason") or result.get("status") or "completed"
             )
+            retry_details = result.get('retry') or {}
+            checkpoint = ExitCheckContext(
+                'admin', _safe_int(monitor_profile.get('owner_user_id')), monitor_profile,
+                'admin_regular_monitor', REGULAR_MONITOR_POLICY, evaluation_started_at,
+                f'{slot}:{result.get("reason")}', slot=slot, environment=getattr(get_settings(), 'kis_env', None),
+                retry_job_id=retry_details.get('job_id'), attempt=retry_details.get('retry_count'),
+            )
+            snapshot_reliable = (False if result.get('read_failure') or result.get('snapshot_error')
+                                 or monitor_reason == 'kis_exit_read_retry_pending'
+                                 else True if position_state_known else None)
+            record_exit_checks(db, checkpoint, result, snapshot_reliable=snapshot_reliable)
             return result
         finally:
             db.close()
@@ -2724,12 +2757,13 @@ class AutomationSchedulerService(SchedulerService):
             if not symbol:
                 continue
             try:
-                exit_result = exit_service.run_scheduler_once(
-                    db,
-                    scheduler_slot=scheduler_slot,
-                    symbol=symbol,
-                    now=now,
-                )
+                with balance_request_source('admin_regular_guarded_exit', operation=scheduler_slot, slot=scheduler_slot):
+                    exit_result = exit_service.run_scheduler_once(
+                        db,
+                        scheduler_slot=scheduler_slot,
+                        symbol=symbol,
+                        now=now,
+                    )
             except Exception as exc:
                 exit_result = {
                     "status": "failed",
@@ -3298,6 +3332,7 @@ class AutomationSchedulerService(SchedulerService):
         retry_scheduled_for = self._retry_datetime_to_kst(job.next_retry_at).isoformat()
         return {
             "status": job.status,
+            "job_id": job.id,
             "retry_index": min(int(job.retry_count or 0) + 1, int(job.max_retries or POSITION_EXIT_MAX_RETRIES)),
             "retry_count": int(job.retry_count or 0),
             "max_retries": int(job.max_retries or POSITION_EXIT_MAX_RETRIES),
@@ -3546,6 +3581,10 @@ class AutomationSchedulerService(SchedulerService):
         # market/session gates against execution time, never the stale tick time.
         now = self._as_kst(now or self.retry_now_provider())
         db = SessionLocal()
+        checkpoint = None
+        exit_observation = None
+        snapshot_reliable = None
+        started_at = datetime.now(UTC)
         try:
             job = db.query(PositionExitRetryJob).filter(
                 PositionExitRetryJob.id == job_id
@@ -3559,11 +3598,18 @@ class AutomationSchedulerService(SchedulerService):
             ):
                 return {"job_id": job_id, "status": "skipped", "reason": "retry_job_not_running"}
             if self._exit_cycle_has_submit_progress(db, job.exit_cycle_key):
+                checkpoint = ExitCheckContext(
+                    'admin', job.owner_user_id, {'id': job.profile_id}, 'admin_exit_retry', RETRY_CHECK_POLICY,
+                    started_at, job.exit_cycle_key, slot=job.scheduler_slot, due_at=self._retry_datetime_to_kst(job.next_retry_at),
+                    environment=getattr(get_settings(), 'kis_env', None), retry_job_id=job.id,
+                    attempt=int(job.retry_count or 0) + 1,
+                )
                 job.status = "resolved_existing_order"
                 job.last_block_reason = "previous_attempt_submit_or_sync_pending"
                 job.claimed_at = None
                 db.commit()
-                return {"job_id": job_id, "status": job.status, "reason": job.last_block_reason}
+                exit_observation = {"job_id": job_id, "status": job.status, "reason": job.last_block_reason}
+                return exit_observation
 
             schedule = self.automation_profiles.selected_profile_schedule(db, now=now)
             profile = (schedule or {}).get("profile") or {}
@@ -3596,6 +3642,11 @@ class AutomationSchedulerService(SchedulerService):
                 return {"job_id": job_id, "status": job.status, "reason": job.last_block_reason}
 
             retry_index = int(job.retry_count or 0) + 1
+            checkpoint = ExitCheckContext(
+                'admin', job.owner_user_id, profile, 'admin_exit_retry', RETRY_CHECK_POLICY,
+                started_at, job.exit_cycle_key, slot=job.scheduler_slot, due_at=self._retry_datetime_to_kst(job.next_retry_at),
+                environment=getattr(get_settings(), 'kis_env', None), retry_job_id=job.id, attempt=retry_index,
+            )
             try:
                 settings = get_settings()
                 client = KisClient(settings, KisAuthManager(settings, db))
@@ -3607,7 +3658,8 @@ class AutomationSchedulerService(SchedulerService):
                     runtime_settings=self.runtime_settings,
                     strategy_profiles=self.automation_profiles,
                 )
-                with balance_request_source("held_position_retry", retry_index=retry_index):
+                with balance_request_source('held_position_retry', retry_index=retry_index,
+                                            operation=job.exit_cycle_key, slot=job.scheduler_slot):
                     result = exit_service.run_scheduler_once(
                         db, scheduler_slot=job.scheduler_slot, symbol=job.symbol, now=now,
                         exit_cycle_key=job.exit_cycle_key, retry_index=retry_index,
@@ -3641,13 +3693,23 @@ class AutomationSchedulerService(SchedulerService):
                     retry_index,
                     type(exc).__name__,
                 )
+                exit_observation = {"job_id": job_id, "status": 'error', "reason": job.last_block_reason}
                 return {"job_id": job_id, "status": job.status, "reason": job.last_block_reason}
 
-            return self._finish_position_exit_retry_job(
+            retry_outcome = self._finish_position_exit_retry_job(
                 db, job, result, now=now, retry_index=retry_index,
             )
+            read_failure = (result.get('safety') or {}).get('read_failure')
+            snapshot_reliable = False if read_failure else True if result.get('current_price') is not None or (
+                result.get('reason') in {'no_exit_candidate', 'no_exit_trigger'}
+                or result.get('block_reason') in {'no_exit_candidate', 'no_exit_trigger'}
+            ) else None
+            exit_observation = {**result, 'retry_status': retry_outcome.get('status'), 'read_failure': read_failure}
+            return retry_outcome
         finally:
             db.close()
+            if checkpoint is not None and exit_observation is not None:
+                record_exit_checks(db, checkpoint, exit_observation, snapshot_reliable=snapshot_reliable)
 
     def _finish_position_exit_retry_job(
         self, db, job, result, *, now: datetime, retry_index: int,

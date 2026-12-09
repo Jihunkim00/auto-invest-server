@@ -13,6 +13,7 @@ import requests
 
 from app.brokers.base import BrokerNotEnabledError, KisApiError
 from app.brokers.kis_balance_coordination import (
+    balance_request_operation,
     invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
     share_display_balance,
 )
@@ -1020,7 +1021,8 @@ class KisClient:
             "kis_env", "kis_base_url", "kis_app_key", "kis_app_secret", "kis_account_no", "kis_account_product_code",
         )):
             scope = None
-        return share_display_balance(scope, (KIS_BALANCE_PATH, self._balance_tr_id()), self._read_balance_pages)
+        with balance_request_operation():
+            return share_display_balance(scope, (KIS_BALANCE_PATH, self._balance_tr_id()), self._read_balance_pages)
 
     def _read_balance_pages(self) -> dict:
         params = {
@@ -1161,6 +1163,7 @@ class KisClient:
                         with (observe_balance_request(
                             scope, rate_wait_seconds=rate_wait,
                             token_retry_index=int(access_token is not None),
+                            environment=self.settings.kis_env, continuation=bool(continuation),
                         ) if balance else nullcontext({})) as telemetry:
                             try:
                                 response = requests.get(url, params=params or {}, headers=headers, timeout=10)

@@ -4,6 +4,9 @@ import json
 import math
 import uuid
 from datetime import UTC, datetime, time, timedelta
+from app.services.position_exit_check_policy import (
+    EXIT_CHECK_INTERVAL_MINUTES, regular_exit_check_due_at, regular_session_open,
+)
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -68,7 +71,6 @@ PROFILE_AUTO_BUY_SOURCE = "strategy_live_auto_buy"
 PROFILE_AUTO_BUY_SOURCE_TYPE = "profile_aware_guarded_live_auto_buy"
 PROFILE_AUTO_BUY_MODE = "strategy_live_auto_buy"
 KR_TZ = ZoneInfo("Asia/Seoul")
-EXIT_CHECK_INTERVAL_MINUTES = 30
 
 SUBMITTED_SELL_STATUSES = {
     InternalOrderStatus.SUBMITTED.value,
@@ -918,7 +920,7 @@ class KisPositionLifecycleService:
             )
 
         positions = self._broker_positions(force_refresh=True)
-        open_orders = self._broker_open_orders()
+        open_orders, open_orders_reliable = self._read_broker_open_orders()
         due_rows = {row.id for row, _ in due_schedules}
         items: list[dict[str, Any]] = []
         for row, schedule in schedules:
@@ -930,16 +932,21 @@ class KisPositionLifecycleService:
             if row.status == CLOSING or self._has_open_or_unknown_sell_order(
                 db, row, open_orders
             ):
-                items.append(
-                    _monitor_skip_item(
+                items.append({
+                    **_monitor_skip_item(
                         row,
                         schedule,
                         now_utc,
                         reason="duplicate_open_sell_order",
-                    )
-                )
+                    ),
+                    'open_orders_reliable': open_orders_reliable,
+                })
                 continue
 
+            original_thresholds = {
+                'stop_loss_threshold_pct': row.stop_loss_threshold_pct,
+                'take_profit_threshold_pct': row.take_profit_threshold_pct,
+            }
             decision = self.evaluate_position(
                 db,
                 row,
@@ -947,6 +954,7 @@ class KisPositionLifecycleService:
                 positions=positions,
                 open_orders=open_orders,
             )
+            decision_recorded_at = datetime.now(UTC)
             strategy_action = str(decision.get("action") or HOLD).upper()
             action = "SELL" if strategy_action == SELL_READY else HOLD
             entry_time = schedule["entry_time"]
@@ -967,6 +975,10 @@ class KisPositionLifecycleService:
                     else None
                 ),
                 "position_qty": row.quantity,
+                "scheduled_due_at": _iso_kst(schedule["next_exit_check_at"]),
+                "decision_at": decision_recorded_at.isoformat(),
+                "open_orders_reliable": open_orders_reliable,
+                "original_lifecycle_thresholds": original_thresholds,
                 "entry_time": _iso_kst(entry_time),
                 "entry_time_source": schedule["entry_time_source"],
                 "current_time": now_kst.isoformat(),
@@ -1139,10 +1151,14 @@ class KisPositionLifecycleService:
             positions = [dict(item) for item in positions_snapshot]
         else:
             positions = self._broker_positions()
-        open_orders = self._broker_open_orders()
+        open_orders, open_orders_reliable = self._read_broker_open_orders()
         items: list[dict[str, Any]] = []
         sell_submitted = False
         for row in active:
+            original_thresholds = {
+                'stop_loss_threshold_pct': row.stop_loss_threshold_pct,
+                'take_profit_threshold_pct': row.take_profit_threshold_pct,
+            }
             decision = self.evaluate_position(
                 db,
                 row,
@@ -1150,6 +1166,7 @@ class KisPositionLifecycleService:
                 positions=positions,
                 open_orders=open_orders,
             )
+            decision_recorded_at = datetime.now(UTC)
             if execute and decision.get("action") == SELL_READY and not sell_submitted:
                 decision = self._execute_stop_loss(
                     db,
@@ -1173,6 +1190,10 @@ class KisPositionLifecycleService:
                     "scheduler_slot": scheduler_slot,
                     "execute": execute,
                     "preflight_only": not execute,
+                    "decision_at": decision_recorded_at.isoformat(),
+                    "evaluation_completed_at": decision_recorded_at.isoformat(),
+                    "open_orders_reliable": open_orders_reliable,
+                    "original_lifecycle_thresholds": original_thresholds,
                 }
             )
             run = self._record_run(
@@ -1546,15 +1567,19 @@ class KisPositionLifecycleService:
         return _held_positions(self.client.list_positions())
 
     def _broker_open_orders(self) -> list[dict[str, Any]]:
+        return self._read_broker_open_orders()[0]
+
+    def _read_broker_open_orders(self) -> tuple[list[dict[str, Any]], bool | None]:
         if self.client is None:
-            return []
+            return [], None
         try:
             raw = self.client.list_open_orders()
         except Exception:
-            return []
+            return [], False
         if not isinstance(raw, list):
-            return []
-        return [item for item in raw if isinstance(item, dict)]
+            return [], False
+        rows = [item for item in raw if isinstance(item, dict)]
+        return rows, len(rows) == len(raw)
 
     def _limited_sell_service(self) -> Any:
         if self.limited_auto_sell_service is not None:
@@ -2099,6 +2124,9 @@ def _guarded_exit_log_summary(result: dict[str, Any]) -> dict[str, Any]:
             result.get("manual_submit_called") or safety.get("manual_submit_called")
         ),
         "attempt_id": result.get("attempt_id"),
+        "symbol": result.get("symbol"),
+        "current_price": result.get("current_price"),
+        "exit_trigger": result.get("exit_trigger"),
         "trade_run_id": result.get("trade_run_id"),
         "related_order_id": result.get("related_order_id"),
         "broker_order_id": result.get("broker_order_id"),
@@ -2130,28 +2158,8 @@ def _position_exit_schedule(
     now_utc = _aware_utc(now)
     now_kst = now_utc.astimezone(KR_TZ)
     entry_time, entry_time_source = _position_entry_time(db, row)
-    entry_kst = entry_time.astimezone(KR_TZ)
     last_check = _last_position_monitor_check(db, row)
-    interval = timedelta(minutes=EXIT_CHECK_INTERVAL_MINUTES)
-
-    if entry_kst.date() < now_kst.date():
-        market_open = datetime.combine(
-            now_kst.date(),
-            time(hour=9, minute=0),
-            tzinfo=KR_TZ,
-        )
-        if (
-            last_check is not None
-            and last_check.astimezone(KR_TZ).date() == now_kst.date()
-            and last_check.astimezone(KR_TZ) >= market_open
-        ):
-            next_check = last_check + interval
-        else:
-            next_check = market_open.astimezone(UTC)
-    else:
-        next_check = entry_time + interval
-        if last_check is not None and last_check > entry_time:
-            next_check = max(next_check, last_check + interval)
+    next_check = regular_exit_check_due_at(entry_time, last_check, regular_session_open(now_kst))
 
     return {
         "entry_time": entry_time,
