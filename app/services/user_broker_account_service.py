@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 import time
@@ -13,9 +14,10 @@ import requests
 from sqlalchemy.orm import Session
 
 from app.brokers.kis_balance_coordination import (
-    invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
+    current_request_source, invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
     share_display_balance,
 )
+from app.brokers.kis_request_diagnostics import tracked_kis_call
 from app.db.models import User, UserBrokerCredential
 from app.services.broker_credential_crypto_service import (
     BrokerCredentialCryptoService,
@@ -41,6 +43,7 @@ ALPACA_BASE_URLS = {
     'live': 'https://api.alpaca.markets',
 }
 TOKEN_REFRESH_MARGIN = timedelta(seconds=30)
+logger = logging.getLogger(__name__)
 
 
 class UserBrokerAuthenticationError(RuntimeError):
@@ -103,6 +106,7 @@ class UserKisTokenManager:
                 environment=environment,
                 http_client=http_client,
                 timeout_seconds=timeout_seconds,
+                owner_user_id=user_id,
             )
             self._tokens[key] = token
             return token.access_token
@@ -179,6 +183,7 @@ class UserKisReadOnlyClient:
                 self._balance_params(), _require_kis_balance_shape,
             ),
         )
+        self.balance_received_at = _now()
         orders_response = self._snapshot_part(
             'open_orders', KIS_OPEN_ORDERS_PATH, KIS_OPEN_ORDERS_TR_ID,
             self._open_orders_params(), _require_kis_open_orders_shape,
@@ -192,7 +197,7 @@ class UserKisReadOnlyClient:
         return read_execution_page(
             credentials=self.credentials,
             get_token=lambda refresh: self._token(force_refresh=refresh),
-            send_get=self.http_client.get, budget=budget, **query,
+            send_get=self.http_client.get, budget=budget, account_scope=f'user:{self.user_id}', **query,
         )
 
     def inquire_daily_order_executions(
@@ -316,11 +321,13 @@ class UserKisReadOnlyClient:
         balance = path == KIS_BALANCE_PATH
         telemetry = observe_balance_request(
             kis_client_cache_scope(self), token_retry_index=token_retry_index,
+            environment=self.environment,
         ) if balance else nullcontext({})
         with production_kis_request(), telemetry as details:
             try:
-                response = self.http_client.get(
-                    url, params=params, headers=headers, timeout=self.timeout_seconds
+                response = tracked_kis_call(
+                    self.http_client.get, url, account=f'user:{self.user_id}', app_key=self.credentials['app_key'],
+                    environment=self.environment, params=params, headers=headers, timeout=self.timeout_seconds
                 )
             except Exception as exc:
                 details['error_type'] = type(exc).__name__
@@ -651,6 +658,17 @@ class UserBrokerAccountService:
             'connection_status': 'connected',
             'fetched_at': _now().isoformat(),
         })
+        if (normalized_provider == 'kis' and getattr(client, 'balance_received_at', None)
+                and current_request_source() == 'user_scheduler'):
+            try:
+                from app.services.user_exit_observer import (
+                    capture_scheduled_snapshot, observation_credential_version, observation_owners,
+                )
+                if user.id in observation_owners():
+                    capture_scheduled_snapshot(db, user.id, snapshot, observation_credential_version(row),
+                                               client.balance_received_at, received_at=_now())
+            except Exception as exc:
+                logger.warning('KIS exit observer snapshot capture failed type=%s', type(exc).__name__)
         return snapshot
 
     def get_kis_read_only_client(self, db: Session, user: User) -> UserKisReadOnlyClient:
@@ -728,11 +746,13 @@ def _issue_kis_token(
     environment: str,
     http_client,
     timeout_seconds: float,
+    owner_user_id: int,
 ) -> _CachedKisToken:
     url = f'{KIS_BASE_URLS[environment]}{KIS_TOKEN_PATH}'
     try:
-        response = http_client.post(
-            url,
+        response = tracked_kis_call(
+            http_client.post, url, account=f'user:{owner_user_id}', app_key=credentials.get('app_key'),
+            environment=environment, sensitive=(credentials.get('app_secret'),),
             data=json.dumps({
                 'grant_type': 'client_credentials',
                 'appkey': str(credentials.get('app_key') or ''),

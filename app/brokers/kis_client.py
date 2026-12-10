@@ -13,10 +13,12 @@ import requests
 
 from app.brokers.base import BrokerNotEnabledError, KisApiError
 from app.brokers.kis_balance_coordination import (
+    balance_request_operation,
     invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
     share_display_balance,
 )
 from app.brokers.kis_auth_manager import KisAuthManager
+from app.brokers.kis_request_diagnostics import tracked_kis_call
 from app.config import get_settings
 from app.services.kis_payload_sanitizer import (
     mask_kis_account_value,
@@ -162,7 +164,7 @@ class KisClient:
         received = datetime.now(UTC)
         output = _as_dict(response.get("output"))
         trade_time = output.get("stck_cntg_hour")
-        return {
+        quote = {
             "provider": "kis",
             "environment": self.settings.kis_env,
             "symbol": normalized_symbol,
@@ -186,6 +188,14 @@ class KisClient:
             "raw_status": "ok",
             "raw": _safe_raw(response),
         }
+        if getattr(self.settings, 'kis_exit_observation_mode', 'disabled') == 'observe_only':
+            try:
+                from app.services.observer_market_prices import market_price_observations
+                market_price_observations.publish_domestic_quote(quote)
+            except Exception:
+                # Research publication cannot change a production quote result.
+                pass
+        return quote
 
     def get_overseas_daily_chartprice(
         self,
@@ -1020,7 +1030,8 @@ class KisClient:
             "kis_env", "kis_base_url", "kis_app_key", "kis_app_secret", "kis_account_no", "kis_account_product_code",
         )):
             scope = None
-        return share_display_balance(scope, (KIS_BALANCE_PATH, self._balance_tr_id()), self._read_balance_pages)
+        with balance_request_operation():
+            return share_display_balance(scope, (KIS_BALANCE_PATH, self._balance_tr_id()), self._read_balance_pages)
 
     def _read_balance_pages(self) -> dict:
         params = {
@@ -1161,9 +1172,15 @@ class KisClient:
                         with (observe_balance_request(
                             scope, rate_wait_seconds=rate_wait,
                             token_retry_index=int(access_token is not None),
+                            environment=self.settings.kis_env, continuation=bool(continuation),
                         ) if balance else nullcontext({})) as telemetry:
                             try:
-                                response = requests.get(url, params=params or {}, headers=headers, timeout=10)
+                                historical = (path == KIS_INTRADAY_BARS_PATH and
+                                    str((params or {}).get('FID_INPUT_DATE_1') or '99999999') <
+                                    datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%d'))
+                                response = tracked_kis_call(requests.get, url, account='admin',
+                                    app_key=self.settings.kis_app_key, environment=self.settings.kis_env,
+                                    historical=historical, params=params or {}, headers=headers, timeout=10)
                             except requests.RequestException as exc:
                                 telemetry["error_type"] = type(exc).__name__
                                 raise

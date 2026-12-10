@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from app.brokers.kis_balance_coordination import balance_request_source
+from app.services.position_exit_check_policy import SCHEDULED_SLOT_POLICY, user_position_exit_policy
+from app.services.position_exit_checkpoint_service import ExitCheckContext, enqueue_exit_checks, slot_due_at
+from app.services.user_exit_observer import invalidate_scheduled_snapshot
+
 import json
 import logging
 import time
@@ -34,7 +39,6 @@ from app.services.scheduler_task_supervisor import check_scheduler_watchlist_rea
 from app.services.calendar_gap_risk_service import CalendarGapRiskService
 from app.services.automation_profile_service import AutomationProfileService
 from app.services.automation_profile_watchlist_service import AutomationProfileWatchlistService
-from app.services.kis_dry_run_risk_service import position_exit_threshold_reasons
 from app.services.kis_payload_sanitizer import sanitize_kis_text
 from app.services.kis_watchlist_preview_service import normalize_symbol_identity
 from app.services.kis_a_top5_score_gate import (
@@ -477,23 +481,7 @@ class UserPositionManagementService:
                 'positions': positions,
             }
 
-        normalized_position = {
-            **position,
-            'qty': position.get('qty') or position.get('quantity') or position.get('hldg_qty'),
-            'avg_entry_price': position.get('avg_entry_price')
-            or position.get('avg_price')
-            or position.get('average_price')
-            or position.get('pchs_avg_pric'),
-        }
-        exit_settings = _profile_exit_settings(profile)
-        threshold_reasons, diagnostics = position_exit_threshold_reasons(
-            normalized_position,
-            stop_loss_threshold=exit_settings.get('stop_loss_pct'),
-            take_profit_threshold=exit_settings.get('take_profit_pct'),
-        )
-        diagnostics['profile_stop_loss_pct'] = exit_settings.get('stop_loss_pct')
-        diagnostics['profile_take_profit_pct'] = exit_settings.get('take_profit_pct')
-        diagnostics['threshold_source'] = 'active_automation_profile' if profile else 'legacy_defaults'
+        threshold_reasons, diagnostics = user_position_exit_policy(position, profile)
         if 'stop_loss_triggered' in threshold_reasons:
             return {
                 'action': 'sell',
@@ -1125,6 +1113,7 @@ class UserAutoTradingSchedulerService:
                     run_key=claim.run_key,
                     now=now,
                     profile_schedule=profile_schedule,
+                    checkpoint_attempt=attempt,
                 )
             except Exception as exc:
                 db.rollback()
@@ -1242,8 +1231,18 @@ class UserAutoTradingSchedulerService:
 
     @market_regime_run
     def _process_user(
-        self, db: Session, **kwargs: Any,
+        self, db: Session, *, checkpoint_attempt: int = 1, **kwargs: Any,
     ) -> dict[str, Any]:
+        checkpoint = None
+        if kwargs['provider'] == 'kis':
+            owner_id = int(kwargs['user'].id)
+            profile = (kwargs.get('profile_schedule') or {}).get('profile') or {}
+            slot = kwargs['scheduler_slot']
+            checkpoint = ExitCheckContext(
+                f'user:{owner_id}', owner_id, profile, 'user_scheduled_slot', SCHEDULED_SLOT_POLICY,
+                datetime.now(UTC), kwargs['run_key'], slot=slot, due_at=slot_due_at(kwargs['now'], slot),
+                attempt=checkpoint_attempt,
+            )
         trace = new_trace(owner_user_id=kwargs['user'].id,
             scheduler_slot=kwargs['scheduler_slot'], now_provider=self.now_provider)
         trace['thresholds'] = {'c_min': A_TOP5_C_MIN_SCORE, 'gpt_min': A_TOP5_GPT_MIN_BUY_SCORE,
@@ -1252,7 +1251,9 @@ class UserAutoTradingSchedulerService:
         with capture_run(trace):
             record_gate('SCHEDULER', actual=kwargs['scheduler_slot'], required='claimed current account slot')
             try:
-                result = self._process_user_inner(db, **kwargs)
+                with balance_request_source('user_scheduler', operation=kwargs['run_key'],
+                                            slot=kwargs['scheduler_slot'], retry_index=checkpoint_attempt - 1):
+                    result = self._process_user_inner(db, **kwargs)
             except Exception as exc:
                 trace['stage_durations_ms']['total'] = round((time.perf_counter() - started) * 1000, 3)
                 failed_stage = trace.get('first_failure_stage') or 'scheduler'
@@ -1269,6 +1270,14 @@ class UserAutoTradingSchedulerService:
                     detail=type(cause).__name__, stage=failed_stage)
                 finish_trace(trace, {'result': 'failed', 'reason': str(exc)})
                 exc.run_diagnostics = trace
+                if checkpoint is not None and failed_stage in {'account_snapshot', 'position_management'}:
+                    if failed_stage == 'account_snapshot':
+                        invalidate_scheduled_snapshot(db, kwargs['user'].id)
+                    enqueue_exit_checks(db, checkpoint, {
+                        'status': 'error', 'reason': safe_failure.get('error_type') or type(cause).__name__,
+                        'read_failure': safe_failure,
+                        'retry_status': 'retryable' if retryable_kis_account_snapshot_error(exc) else None,
+                    }, snapshot_reliable=False)
                 raise
             finish_trace(trace, result)
         trace['stage_durations_ms']['total'] = round((time.perf_counter() - started) * 1000, 3)
@@ -1300,6 +1309,18 @@ class UserAutoTradingSchedulerService:
             payload.update(run_diagnostics=trace, position_management=result.get('position_management'))
             run.response_payload = json.dumps(payload, ensure_ascii=False, default=str)
             db.commit()
+        position_management = result.get('position_management')
+        if checkpoint is not None and isinstance(position_management, dict):
+            observed = {**position_management, 'run_id': result.get('run_id')}
+            selected_symbol = observed.get('symbol')
+            if selected_symbol:
+                observed['position'] = next((p for p in observed.get('positions') or []
+                                             if p.get('symbol') == selected_symbol), {})
+            if str(observed.get('action') or '').lower() == 'sell':
+                observed['execution'] = result
+            enqueue_exit_checks(db, checkpoint, observed,
+                               snapshot_reliable=(trace.get('account_snapshot') or {}).get('positions_reliable'),
+                               open_orders_reliable=observed.get('open_orders_reliable'))
         return result
 
     def _process_user_inner(
@@ -1389,6 +1410,9 @@ class UserAutoTradingSchedulerService:
                 now=now,
                 profile=profile,
             )
+        position_result['decision_at'] = datetime.now(UTC).isoformat()
+        if str(position_result.get('action') or '').lower() != 'sell':
+            position_result['evaluation_completed_at'] = position_result['decision_at']
         held_count = sum(abs(_number(item.get('quantity') or item.get('qty'))) > 0
                          for item in (snapshot.get('positions') or []) if isinstance(item, dict))
         position_blocked = bool(position_result.get('entry_blocked') or position_result.get('positions'))
@@ -1515,7 +1539,7 @@ class UserAutoTradingSchedulerService:
                         'gating_notes': list(calendar_gap_risk.get('gating_notes') or []),
                     },
                 )
-        with _scheduler_stage('canonical_analysis'):
+        with _scheduler_stage('canonical_analysis'), balance_request_source('user_entry_scan'):
             candidates = self._select_candidates(
                 db,
                 user=user,
@@ -2860,18 +2884,6 @@ class UserAutoTradingSchedulerService:
             failure_stage=details['failure_stage'],
             failure_diagnostics=details,
         )
-
-
-def _profile_exit_settings(profile: dict[str, Any] | None) -> dict[str, float | None]:
-    source = profile if isinstance(profile, dict) else {}
-    settings = source.get('effective_settings')
-    settings = settings if isinstance(settings, dict) else source.get('settings')
-    settings = settings if isinstance(settings, dict) else {}
-    exit_settings = settings.get('exit') if isinstance(settings.get('exit'), dict) else {}
-    return {
-        'stop_loss_pct': _number(exit_settings.get('stop_loss_pct')) or None,
-        'take_profit_pct': _number(exit_settings.get('take_profit_pct')) or None,
-    }
 
 
 def _json_object(raw: str | None) -> dict[str, Any]:

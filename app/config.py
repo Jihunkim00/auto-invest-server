@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     kis_scheduler_enabled: bool = False
     kis_scheduler_dry_run: bool = True
     kis_scheduler_allow_real_orders: bool = False
+    kis_exit_observation_mode: str = "disabled"
+    kis_exit_observation_owner_ids: str = ""
     kr_scheduler_enabled: bool = False
     kr_scheduler_allow_real_orders: bool = False
     # Outcome labeling is analytics-only and opt-in for the scheduler.

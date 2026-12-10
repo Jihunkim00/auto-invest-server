@@ -169,6 +169,7 @@ def _forbid_external_broker_and_openai_transport(monkeypatch):
 def _isolate_file_backed_test_database(request):
     _assert_safe_test_database(request.config.stash[_RUN])
     from app.services.market_data_snapshot_service import MarketDataSnapshotService
+    from app.services.position_exit_checkpoint_service import wait_for_checkpoint_writer
 
     MarketDataSnapshotService.clear_process_cache()
 
@@ -177,6 +178,7 @@ def _isolate_file_backed_test_database(request):
             conn.execute(table.delete())
 
     yield
+    assert wait_for_checkpoint_writer(10), 'Checkpoint writer outlived the isolated test database'
 
 
 @pytest.fixture()

@@ -10,6 +10,7 @@ from contextlib import nullcontext
 import time
 
 from app.brokers.kis_balance_coordination import observe_balance_request, safe_balance_response_fields
+from app.brokers.kis_request_diagnostics import tracked_kis_call
 
 PATH = '/uapi/domestic-stock/v1/trading/inquire-daily-ccld'
 TR_IDS = {
@@ -67,7 +68,7 @@ class ExecutionReadBudget:
 
 def read_execution_page(*, credentials, get_token, send_get, budget,
                         start_date, end_date, older=False,
-                        continuation='', fk='', nk='', execution_filter='01'):
+                        continuation='', fk='', nk='', execution_filter='01', account_scope='admin'):
     # Reconciliation must include unfilled/rejected orders. The home history
     # continues to request fills only; callers cannot change the GET endpoint.
     if execution_filter not in {'00', '01', '02'}:
@@ -90,11 +91,11 @@ def read_execution_page(*, credentials, get_token, send_get, budget,
     return read_account_page(credentials=credentials, get_token=get_token,
         send_get=send_get, budget=budget, path=PATH,
         tr_id=TR_IDS[(environment, older)], params=params,
-        continuation=continuation, rows_key='output1')
+        continuation=continuation, rows_key='output1', account_scope=account_scope)
 
 
 def read_account_page(*, credentials, get_token, send_get, budget, path,
-                      tr_id, params, continuation='', rows_key='output1', balance_scope=None):
+                      tr_id, params, continuation='', rows_key='output1', balance_scope=None, account_scope='admin'):
     """Strict account GET transport; preserve headers needed to prove completeness."""
     if path not in {PATH, '/uapi/domestic-stock/v1/trading/inquire-balance',
                     '/uapi/domestic-stock/v1/trading/inquire-psbl-rvsecncl'}:
@@ -122,11 +123,13 @@ def read_account_page(*, credentials, get_token, send_get, budget, path,
             wait_started = budget.clock()
             timeout = budget.take()
             telemetry = (observe_balance_request(balance_scope, rate_wait_seconds=budget.clock() - wait_started,
-                                                 token_retry_index=attempt)
+                                                 token_retry_index=attempt, environment=environment,
+                                                 continuation=continuation == 'N')
                          if path == '/uapi/domestic-stock/v1/trading/inquire-balance' else nullcontext({}))
             with production_kis_request(), telemetry as details:
-                response = send_get(BASE_URLS[environment] + path, params=params,
-                                    headers=headers, timeout=timeout)
+                response = tracked_kis_call(send_get, BASE_URLS[environment] + path, account=account_scope,
+                    app_key=credentials['app_key'], environment=environment, params=params, headers=headers,
+                    timeout=timeout)
                 details['http_status'] = getattr(response, 'status_code', 500)
                 payload = response.json()
                 if balance_scope is not None:

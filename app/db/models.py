@@ -1124,6 +1124,44 @@ class PositionExitRetryJob(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class PositionExitCheckEvent(Base):
+    """Append-only observations. Execution never uses this table to make decisions."""
+
+    __tablename__ = 'position_exit_check_events'
+    id = Column(String(64), primary_key=True)
+    account_scope = Column(String(48), nullable=False)
+    owner_user_id = Column(Integer, nullable=True)
+    profile_id = Column(Integer, nullable=True)
+    profile_snapshot_version = Column(String(64), nullable=True)
+    broker = Column(String(20), nullable=False)
+    environment = Column(String(12), nullable=True)
+    symbol = Column(String(20), nullable=True)
+    lifecycle_id = Column(Integer, nullable=True)
+    entry_order_id = Column(Integer, nullable=True)
+    exit_order_id = Column(Integer, nullable=True)
+    trade_run_id = Column(Integer, nullable=True)
+    observation_key = Column(String(180), nullable=True)
+    scheduler_slot = Column(String(80), nullable=True)
+    scheduler_slot_id = Column(Integer, nullable=True)
+    parent_operation_id = Column(String(64), nullable=False)
+    retry_job_id = Column(Integer, nullable=True)
+    attempt = Column(Integer, nullable=True)
+    trigger = Column(String(32), nullable=False)
+    policy_version = Column(String(40), nullable=False)
+    scheduled_due_at = Column(DateTime(timezone=True), nullable=True)
+    evaluation_started_at = Column(DateTime(timezone=True), nullable=False)
+    decision_at = Column(DateTime(timezone=True), nullable=True)
+    evaluation_completed_at = Column(DateTime(timezone=True), nullable=False)
+    persisted_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    next_due_at = Column(DateTime(timezone=True), nullable=True)
+    decision = Column(String(16), nullable=False)
+    evidence_json = Column(Text, nullable=False)
+    __table_args__ = (
+        Index('ix_exit_check_scope_time', 'account_scope', 'evaluation_started_at', 'id'),
+        Index('ix_exit_check_scope_lifecycle', 'account_scope', 'lifecycle_id', 'evaluation_started_at'),
+    )
+
+
 class KisShadowExitReviewQueueState(Base):
     __tablename__ = "kis_shadow_exit_review_queue_state"
 
