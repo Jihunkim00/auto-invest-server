@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import re
 import sys
@@ -14,7 +15,9 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.scripts.export_quant_abc_logs import _database_path, _json_object, create_read_only_engine
-from app.services.position_exit_check_policy import KST, OBSERVER_TRIGGER, REGULAR_MONITOR_POLICY
+from app.services.position_exit_check_policy import (
+    KST, OBSERVER_TRIGGER, REGULAR_MONITOR_POLICY, STANDARD_COVERAGE_TRIGGER,
+)
 from app.services.position_exit_checkpoint_service import _internal_id, _number, _stamp, _symbol, _token, scoped_order_fill
 
 
@@ -30,11 +33,20 @@ def read_checkpoints(connection, *, account_scope: str, start: date, end: date, 
     tables = set(inspect(connection).get_table_names())
     native = 'position_exit_check_events' in tables
     events = []
+    coverage_events = []
     if native:
-        events = [dict(row) for row in connection.exec_driver_sql(
+        rows = connection.exec_driver_sql(
             'SELECT * FROM position_exit_check_events WHERE account_scope=? AND evaluation_started_at>=? '
             'AND evaluation_started_at<? ORDER BY evaluation_started_at,id', (account_scope, lower, upper),
-        ).mappings()]
+        ).mappings()
+        for row in rows:
+            event = dict(row)
+            if event['trigger'] == STANDARD_COVERAGE_TRIGGER:
+                event['evidence'] = _json_object(event.pop('evidence_json'))
+                event['provenance'] = 'persisted_standardized_opportunity'
+                coverage_events.append(event)
+            else:
+                events.append(event)
     database = connection.connection.driver_connection
 
     # The fill projection shares the history parser that verifies broker execution timestamps.
@@ -92,7 +104,47 @@ def read_checkpoints(connection, *, account_scope: str, start: date, end: date, 
                                          'represents_actual_execution': False},
         },
         'events': events, 'unresolved_intervals': unresolved,
+        'observer_standardized_coverage': standardized_coverage(coverage_events),
     }
+
+
+def standardized_coverage(rows):
+    """Aggregate durable opportunity flags without counting repeated evaluations."""
+    grouped = {}
+    horizons = {}
+    reasons = Counter()
+    fields = ('market_price_available', 'account_position_confirmed', 'complete_observation')
+    for row in rows:
+        due, lifecycle, profile = row['scheduled_due_at'], row['lifecycle_id'], row['profile_id']
+        evidence = row['evidence']
+        coverage = evidence.get('coverage_measurement') or {}
+        index = coverage.get('standard_index')
+        if not due or type(index) is not int or not 0 <= index < 48:
+            continue
+        day = datetime.fromisoformat(due).astimezone(KST).date()
+        identity = (row['account_scope'], lifecycle, profile, day)
+        horizons[identity] = max(horizons.get(identity, 0), index + 1)
+        flags, gaps, price_states, account_states = grouped.setdefault((*identity, due), (set(), set(), set(), set()))
+        flags.update(field for field in fields if coverage.get(field) is True)
+        gaps.add(evidence.get('primary_reason'))
+        price_states.add((evidence.get('price') or {}).get('state'))
+        account_states.add((evidence.get('account_evidence') or {}).get('position_state'))
+    expected = sum(horizons.values())
+    totals = {field: sum(field in sample[0] for sample in grouped.values()) for field in fields}
+    stale = unknown = 0
+    for flags, gaps, prices, accounts in grouped.values():
+        reasons.update(reason for reason in gaps if reason)
+        stale += int('market_price_available' not in flags and 'stale' in prices)
+        unknown += int('account_position_confirmed' not in flags and bool(
+            {'unknown', 'ambiguous', 'not_confirmed'} & accounts))
+    return {'expected_through_last_recorded_window': expected, 'unique_opportunities_evaluated': len(grouped),
+            'persisted_events': len(rows), **totals,
+            'unsampled_opportunities': expected - len(grouped),
+            'stale_price_opportunities': stale, 'unknown_holdings_opportunities': unknown,
+            'missing_fresh_price_opportunities': expected - totals['market_price_available'],
+            'market_price_coverage': totals['market_price_available'] / expected if expected else None,
+            'complete_observation_coverage': totals['complete_observation'] / expected if expected else None,
+            'reason_counts_by_opportunity': dict(reasons), 'events': rows}
 
 
 def _legacy_preflights(connection, lower, upper, seen):

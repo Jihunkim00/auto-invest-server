@@ -11,8 +11,10 @@ EXIT_CHECK_INTERVAL_MINUTES = 30
 REGULAR_MONITOR_POLICY = 'regular-completed-check-v1'
 SCHEDULED_SLOT_POLICY = 'scheduled-positions-first-v1'
 RETRY_CHECK_POLICY = 'guarded-exit-retry-v1'
-OBSERVER_POLICY = 'user-exit-observer-v1'
+OBSERVER_POLICY = 'user-exit-observer-v2'
 OBSERVER_TRIGGER = 'user_independent_observer'
+STANDARD_COVERAGE_TRIGGER = 'user_observer_standard_coverage'
+STANDARD_COVERAGE_POLICY = 'user-exit-standard-coverage-v1'
 
 
 def user_position_exit_policy(position, profile):
@@ -60,3 +62,11 @@ def regular_exit_check_due_at(
 
 def regular_session_open(now: datetime) -> datetime:
     return datetime.combine(now.astimezone(KST).date(), time(9), tzinfo=KST)
+
+
+def observer_exit_due_at(anchor, last_completed_at, session_open):
+    if anchor.trading_date < session_open.astimezone(KST).date():
+        if last_completed_at and last_completed_at >= session_open:
+            return last_completed_at + timedelta(minutes=EXIT_CHECK_INTERVAL_MINUTES)
+        return session_open.astimezone(UTC)
+    return regular_exit_check_due_at(anchor.timestamp, last_completed_at, session_open)

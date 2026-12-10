@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.services.position_exit_check_policy import KST, REGULAR_MONITOR_POLICY
+from app.services.position_exit_check_policy import KST, OBSERVER_TRIGGER, REGULAR_MONITOR_POLICY, STANDARD_COVERAGE_TRIGGER
 from app.services.kis_persisted_fill_evidence import persisted_kis_fill_evidence
 
 
@@ -40,6 +40,8 @@ _next_drop_log = 0.0
 _written = 0
 _write_ms = 0.0
 _busy_retries = 0
+_inserted_observer = 0
+_inserted_standard = 0
 
 
 @dataclass(frozen=True)
@@ -164,14 +166,18 @@ def _enqueue(database, build_rows, *, priority):
 
 
 def _write_pending():
-    global _written, _write_ms
+    global _written, _write_ms, _inserted_observer, _inserted_standard
     while True:
         _, _, database, build_rows = _jobs.get()
         started = time.perf_counter()
         try:
-            _write_with_busy_retry(database, build_rows)
+            written = _write_with_busy_retry(database, build_rows)
             with _writer_lock:
                 _written += 1
+                if written and written[0] == OBSERVER_TRIGGER:
+                    _inserted_observer += written[1]
+                elif written and written[0] == STANDARD_COVERAGE_TRIGGER:
+                    _inserted_standard += written[1]
         except Exception as exc:
             _report_failure(exc)
         finally:
@@ -184,15 +190,14 @@ def _write_with_busy_retry(database, build_rows):
     global _busy_retries
     for delay in (.025, .075):
         try:
-            _write(database, build_rows)
-            return
+            return _write(database, build_rows)
         except sqlite3.OperationalError as exc:
             if (getattr(exc, 'sqlite_errorcode', 0) & 255) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
                 raise
             with _writer_lock:
                 _busy_retries += 1
             time.sleep(delay)
-    _write(database, build_rows)
+    return _write(database, build_rows)
 
 
 def _write(database, build_rows):
@@ -202,15 +207,17 @@ def _write(database, build_rows):
         rows = build_rows(conn)
         fields = ','.join(rows[0])
         placeholders = ','.join('?' for _ in rows[0])
-        conn.executemany(f'INSERT INTO position_exit_check_events ({fields}) VALUES ({placeholders}) '
-                         'ON CONFLICT(id) DO NOTHING', [tuple(row.values()) for row in rows])
+        cursor = conn.executemany(f'INSERT INTO position_exit_check_events ({fields}) VALUES ({placeholders}) '
+                                  'ON CONFLICT(id) DO NOTHING', [tuple(row.values()) for row in rows])
+        return rows[0]['trigger'], cursor.rowcount
 
 
 def checkpoint_writer_status():
     with _writer_lock:
         return {'queued_batches': _jobs.qsize(), 'written_batches': _written,
                 'pending_batches': _jobs.unfinished_tasks, 'failed_batches': _failure_count,
-                'busy_retries': _busy_retries, 'dropped_work': _dropped, 'last_write_ms': _write_ms}
+                'busy_retries': _busy_retries, 'dropped_work': _dropped, 'last_write_ms': _write_ms,
+                'inserted_observer_events': _inserted_observer, 'inserted_standard_coverage_events': _inserted_standard}
 
 
 def wait_for_checkpoint_writer(timeout):
