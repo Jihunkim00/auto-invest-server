@@ -393,16 +393,42 @@ def test_protective_sell_and_reconciliation_finish_while_writer_is_stalled(db, m
         assert checkpoints.wait_for_checkpoint_writer(5)
 
 
+def test_protective_sell_is_not_repeated_after_checkpoint_write_failure(db, monkeypatch):
+    harness, scheduler = _canonical_position_harness(db, monkeypatch, current_price=78320)
+
+    def fail_write(*args):
+        raise OSError('fixture checkpoint storage unavailable')
+
+    monkeypatch.setattr(checkpoints, '_write', fail_write)
+    before = checkpoints.checkpoint_writer_status()
+    result = scheduler.run_once(slot='09:10', now=UTC_NOW)
+    assert result['result'] == 'SELL_SUBMITTED'
+    assert checkpoints.wait_for_checkpoint_writer(5)
+    after = checkpoints.checkpoint_writer_status()
+    assert after['failed_batches'] > before['failed_batches']
+    assert after['committed_batches'] == before['committed_batches']
+    assert db.query(OrderLog).filter_by(side='sell').count() == 1
+    scheduler.run_once(slot='09:10', now=UTC_NOW)
+    assert checkpoints.wait_for_checkpoint_writer(5)
+    assert len(harness.broker.sell_calls) == 1
+    assert db.query(OrderLog).filter_by(side='sell').count() == 1
+
+
 def test_checkpoint_write_busy_and_sqlite_full_are_diagnostic_only(db, monkeypatch):
     database = checkpoints.checkpoint_database(db)
     ctx = checkpoints.ExitCheckContext('admin', None, {}, 'admin_scheduled_slot', SCHEDULED_SLOT_POLICY,
                                        at(10, 30), 'busy')
-    before = checkpoints.checkpoint_writer_status()['failed_batches']
+    before = checkpoints.checkpoint_writer_status()
     with closing(sqlite3.connect(database, timeout=1)) as busy:
         busy.execute('BEGIN IMMEDIATE')
         checkpoints.enqueue_exit_checks(db, ctx, {'status': 'skipped'})
         assert checkpoints.wait_for_checkpoint_writer(5)
-    assert checkpoints.checkpoint_writer_status()['failed_batches'] == before + 1
+    after_busy = checkpoints.checkpoint_writer_status()
+    assert after_busy['failed_batches'] == before['failed_batches'] + 1
+    assert after_busy['busy_retries'] == before['busy_retries'] + 2
+    assert after_busy['busy_exhausted_batches'] == before['busy_exhausted_batches'] + 1
+    assert after_busy['committed_batches'] == before['committed_batches']
+    assert after_busy['inserted_rows'] == before['inserted_rows']
 
     original = checkpoints._write
     sqlite_errors = []
@@ -423,7 +449,10 @@ def test_checkpoint_write_busy_and_sqlite_full_are_diagnostic_only(db, monkeypat
     checkpoints.enqueue_exit_checks(db, ctx, {'status': 'skipped'})
     assert checkpoints.wait_for_checkpoint_writer(5)
     assert sqlite_errors == [sqlite3.SQLITE_FULL]
-    assert checkpoints.checkpoint_writer_status()['failed_batches'] == before + 2
+    after_full = checkpoints.checkpoint_writer_status()
+    assert after_full['failed_batches'] == before['failed_batches'] + 2
+    assert after_full['busy_exhausted_batches'] == after_busy['busy_exhausted_batches']
+    assert after_full['busy_retries'] == after_busy['busy_retries']
     assert db.query(PositionExitCheckEvent).count() == 0
 
 
@@ -436,14 +465,14 @@ def test_short_sqlite_lock_is_retried_on_worker(db, monkeypatch):
 
     def notify(database, build_rows):
         try:
-            original(database, build_rows)
+            return original(database, build_rows)
         except sqlite3.OperationalError:
             attempted.set()
             assert unlocked.wait(5)
             raise
 
     monkeypatch.setattr(checkpoints, '_write', notify)
-    before = checkpoints.checkpoint_writer_status()['busy_retries']
+    before = checkpoints.checkpoint_writer_status()
     try:
         with closing(sqlite3.connect(database, timeout=1)) as busy:
             busy.execute('BEGIN IMMEDIATE')
@@ -452,5 +481,55 @@ def test_short_sqlite_lock_is_retried_on_worker(db, monkeypatch):
     finally:
         unlocked.set()
     assert checkpoints.wait_for_checkpoint_writer(5)
-    assert checkpoints.checkpoint_writer_status()['busy_retries'] == before + 1
-    assert db.query(PositionExitCheckEvent).count() == 1
+    after = checkpoints.checkpoint_writer_status()
+    assert after['busy_retries'] == before['busy_retries'] + 1
+    assert after['busy_exhausted_batches'] == before['busy_exhausted_batches']
+    assert after['committed_batches'] == before['committed_batches'] + 1
+    assert after['inserted_rows'] == before['inserted_rows'] + 1
+    row = db.query(PositionExitCheckEvent).one()
+    assert row.evaluation_started_at.replace(tzinfo=UTC) == ctx.started_at.astimezone(UTC)
+
+
+def test_checkpoint_writer_counts_committed_rows_and_duplicates(db):
+    ctx = checkpoints.ExitCheckContext('admin', None, {}, 'admin_scheduled_slot', SCHEDULED_SLOT_POLICY,
+                                       at(10, 30), 'idempotent')
+    before = checkpoints.checkpoint_writer_status()
+    checkpoints.enqueue_exit_checks(db, ctx, {'status': 'skipped'})
+    assert checkpoints.wait_for_checkpoint_writer(5)
+    first = db.query(PositionExitCheckEvent).one()
+    original = (first.id, first.evaluation_completed_at, first.persisted_at)
+    checkpoints.enqueue_exit_checks(db, ctx, {'status': 'skipped'})
+    assert checkpoints.wait_for_checkpoint_writer(5)
+    after = checkpoints.checkpoint_writer_status()
+    stored = db.query(PositionExitCheckEvent).populate_existing().one()
+    assert (stored.id, stored.evaluation_completed_at, stored.persisted_at) == original
+    assert after['committed_batches'] == after['written_batches'] == before['committed_batches'] + 2
+    assert after['inserted_rows'] == before['inserted_rows'] + 1
+    assert after['duplicate_rows'] == before['duplicate_rows'] + 1
+    assert after['pending_batches'] == after['queued_batches'] == 0
+
+
+def test_checkpoint_diagnostics_requires_admin_session(db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.kis import router
+    from app.services.auth_service import create_session
+
+    app = FastAPI()
+    app.include_router(router)
+    route = '/kis/exit-observation/diagnostics'
+    cookie_name = get_settings().session_cookie_name
+    user_token = create_session(db, _user(db, 'diagnostic-fixture-user'))
+    admin_token = create_session(db, _user(db, 'diagnostic-fixture-admin', role='admin'))
+    with TestClient(app) as client:
+        assert client.get(route).status_code == 401
+        client.cookies.set(cookie_name, user_token)
+        assert client.get(route).status_code == 403
+        client.cookies.set(cookie_name, admin_token)
+        response = client.get(route)
+    assert response.status_code == 200
+    writer = response.json()['checkpoint_writer']
+    assert writer['committed_batches'] == writer['written_batches']
+    assert {'queued_batches', 'pending_batches', 'inserted_rows', 'duplicate_rows',
+            'busy_retries', 'busy_exhausted_batches', 'failed_batches', 'dropped_work'} <= writer.keys()
+    assert user_token not in response.text and admin_token not in response.text

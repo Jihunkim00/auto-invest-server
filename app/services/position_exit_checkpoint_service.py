@@ -24,7 +24,6 @@ from app.services.kis_persisted_fill_evidence import persisted_kis_fill_evidence
 
 
 logger = logging.getLogger(__name__)
-_failure_lock = threading.Lock()
 _failure_count = 0
 _next_failure_log = 0.0
 _TOKEN = re.compile(r'[a-zA-Z_][a-zA-Z0-9_:.-]{0,79}\Z')
@@ -40,6 +39,9 @@ _next_drop_log = 0.0
 _written = 0
 _write_ms = 0.0
 _busy_retries = 0
+_busy_exhausted_batches = 0
+_inserted_rows = 0
+_duplicate_rows = 0
 _inserted_observer = 0
 _inserted_standard = 0
 
@@ -166,7 +168,7 @@ def _enqueue(database, build_rows, *, priority):
 
 
 def _write_pending():
-    global _written, _write_ms, _inserted_observer, _inserted_standard
+    global _written, _write_ms, _inserted_rows, _duplicate_rows, _inserted_observer, _inserted_standard
     while True:
         _, _, database, build_rows = _jobs.get()
         started = time.perf_counter()
@@ -174,16 +176,26 @@ def _write_pending():
             written = _write_with_busy_retry(database, build_rows)
             with _writer_lock:
                 _written += 1
-                if written and written[0] == OBSERVER_TRIGGER:
-                    _inserted_observer += written[1]
-                elif written and written[0] == STANDARD_COVERAGE_TRIGGER:
-                    _inserted_standard += written[1]
+                if written:
+                    trigger, inserted, duplicates = written
+                    _inserted_rows += inserted
+                    _duplicate_rows += duplicates
+                    if trigger == OBSERVER_TRIGGER:
+                        _inserted_observer += inserted
+                    elif trigger == STANDARD_COVERAGE_TRIGGER:
+                        _inserted_standard += inserted
         except Exception as exc:
-            _report_failure(exc)
+            _report_failure(exc, busy_exhausted=_sqlite_contention(exc))
         finally:
             with _writer_lock:
                 _write_ms = round((time.perf_counter() - started) * 1000, 3)
             _jobs.task_done()
+
+
+def _sqlite_contention(exc):
+    return isinstance(exc, sqlite3.OperationalError) and (
+        getattr(exc, 'sqlite_errorcode', 0) & 255
+    ) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
 
 
 def _write_with_busy_retry(database, build_rows):
@@ -192,7 +204,7 @@ def _write_with_busy_retry(database, build_rows):
         try:
             return _write(database, build_rows)
         except sqlite3.OperationalError as exc:
-            if (getattr(exc, 'sqlite_errorcode', 0) & 255) not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            if not _sqlite_contention(exc):
                 raise
             with _writer_lock:
                 _busy_retries += 1
@@ -209,14 +221,18 @@ def _write(database, build_rows):
         placeholders = ','.join('?' for _ in rows[0])
         cursor = conn.executemany(f'INSERT INTO position_exit_check_events ({fields}) VALUES ({placeholders}) '
                                   'ON CONFLICT(id) DO NOTHING', [tuple(row.values()) for row in rows])
-        return rows[0]['trigger'], cursor.rowcount
+        inserted = cursor.rowcount
+        return rows[0]['trigger'], inserted, len(rows) - inserted
 
 
 def checkpoint_writer_status():
+    """Return process-local counts for the background writer."""
     with _writer_lock:
         return {'queued_batches': _jobs.qsize(), 'written_batches': _written,
+                'committed_batches': _written, 'inserted_rows': _inserted_rows, 'duplicate_rows': _duplicate_rows,
                 'pending_batches': _jobs.unfinished_tasks, 'failed_batches': _failure_count,
-                'busy_retries': _busy_retries, 'dropped_work': _dropped, 'last_write_ms': _write_ms,
+                'busy_retries': _busy_retries, 'busy_exhausted_batches': _busy_exhausted_batches,
+                'dropped_work': _dropped, 'last_write_ms': _write_ms,
                 'inserted_observer_events': _inserted_observer, 'inserted_standard_coverage_events': _inserted_standard}
 
 
@@ -243,17 +259,19 @@ def _report_drop(count):
     logger.warning('Exit checkpoint writer capacity exceeded dropped_total=%d', total)
 
 
-def _report_failure(exc: Exception) -> None:
-    global _failure_count, _next_failure_log
-    with _failure_lock:
+def _report_failure(exc: Exception, *, busy_exhausted=False) -> None:
+    global _failure_count, _busy_exhausted_batches, _next_failure_log
+    with _writer_lock:
         _failure_count += 1
+        _busy_exhausted_batches += int(busy_exhausted)
         now = time.monotonic()
         if now < _next_failure_log:
             return
         _next_failure_log = now + 60
         count = _failure_count
-    logger.warning('Exit checkpoint write failed type=%s sqlite_code=%s failures_total=%d',
-                   type(exc).__name__, getattr(exc, 'sqlite_errorname', None), count)
+        exhausted_count = _busy_exhausted_batches
+    logger.warning('Exit checkpoint write failed type=%s sqlite_code=%s failures_total=%d busy_exhausted_total=%d',
+                   type(exc).__name__, getattr(exc, 'sqlite_errorname', None), count, exhausted_count)
 
 
 def _build_rows(conn, context, result, reliable, open_orders_reliable, completed_at):
