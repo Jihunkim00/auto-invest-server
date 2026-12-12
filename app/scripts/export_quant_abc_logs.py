@@ -28,13 +28,15 @@ from sqlalchemy import Float, MetaData, Table, create_engine, inspect, literal, 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.constants import REJECTED_RESEARCH_POLICY
+
 KST = ZoneInfo("Asia/Seoul")
 C_V3_VERSION = "c-sl-reversal-v3"
 C_V3_COLUMNS = (
     "c_score_version", "c_formula_version", "reversal_score_c_v3",
     "downtrend_continuation_risk_c_v3", "chase_risk_c_v3", "stop_loss_fit_score_c_v3",
     "reversal_stage_c_v3", "data_quality_c_v3", "confidence_c_v3", "c_v3_gate_passed",
-    "c_v3_block_reasons", "c_v3_components", "c_v3_coverage", "shadow_final_score",
+    "c_v3_block_reasons", "c_v3_risk_gate_failures", "c_v3_components", "c_v3_coverage", "shadow_final_score",
     "scheduled_slot_at", "scan_started_at", "production_decision_at", "quote_request_started_at",
     "quote_received_at", "quote_event_at", "quote_timestamp_source", "quote_timestamp_verified",
     "snapshot_frozen_at", "candidate_feature_cutoff", "shadow_decision_at", "shadow_analysis_started_at",
@@ -43,6 +45,7 @@ C_V3_COLUMNS = (
     "historical_30m_target", "current_session_expected_minutes", "current_session_received_minutes",
     "current_session_missing_minutes", "current_session_conflicting_duplicates", "daily_bar_count",
     "c_input_version", "historical_data_semantics", "historical_readiness", "runtime_a_rank", "runtime_a_rank_source",
+    "gpt_v2_research",
 )
 FRONT_COLUMNS = (
     "observed_at", "decision_slot", "run_key", "experiment_cohort_key",
@@ -213,7 +216,8 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
             outcome_names.append(name)
     include_v2 = "kis_gpt_shadow_observations" in tables
     include_usage = "kis_gpt_shadow_requests" in tables
-    usage_columns = ("gpt_v1_usage_json", "gpt_v2_usage_json", "gpt_v2_model_comparison_json") if include_usage else ()
+    usage_columns = ("gpt_v1_usage_json", "gpt_v2_usage_json", "gpt_v2_model_comparison_json",
+                     "gpt_v2_research_usage_json") if include_usage else ()
     v2_columns = ("gpt_v2_export_version", "gpt_v2_status", "gpt_v2_analysis_json",
                   "gpt_v2_outcome_json", "gpt_v2_v1_performance_json") if include_v2 else ()
     if include_v2:
@@ -228,12 +232,17 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
         requests = Table("kis_gpt_shadow_requests", metadata, autoload_with=connection)
         scheduled = requests.alias("gpt_scheduled")
         comparison = requests.alias("gpt_method_comparison")
+        research_usage = select(requests.c.usage_json).where(
+            requests.c.observation_key == observation.c.observation_key,
+            requests.c.request_key.startswith(f"{REJECTED_RESEARCH_POLICY}:"),
+        ).order_by(requests.c.request_key).limit(1).scalar_subquery()
         source = source.outerjoin(scheduled, scheduled.c.request_key == observation.c.observation_key + ":v2")
         source = source.outerjoin(comparison, comparison.c.request_key == observation.c.observation_key + ":method-v1")
         columns.extend((
             scheduled.c.usage_json.label("gpt_v2_usage_json"),
             comparison.c.usage_json.label("comparison_usage"),
             comparison.c.comparison_json.label("comparison_result"),
+            research_usage.label("gpt_v2_research_usage_json"),
         ))
     query = select(*columns).select_from(source).order_by(observation.c.observed_at, observation.c.id)
     if args.trigger_source:
@@ -370,6 +379,7 @@ def usage_comparisons(rows):
             ("v1", _json_object(row.get("gpt_v1_usage_json"))),
             ("v2", _json_object(row.get("gpt_v2_usage_json"))),
             ("v2", _json_object(row.get("gpt_v2_model_comparison_json")).get("usage")),
+            ("v2_rejected_research", _json_object(row.get("gpt_v2_research_usage_json"))),
         ):
             if info:
                 entries.append((variant, info))
@@ -383,7 +393,7 @@ def usage_comparisons(rows):
         return {
             key: {
                 **{variant: _usage_stats([item for grouping, item in values if grouping == variant])
-                   for variant in ("v1", "v2")},
+                   for variant in ("v1", "v2", "v2_rejected_research")},
                 "combined": _usage_stats([item for _, item in values]),
             }
             for key, values in sorted(buckets.items())
@@ -617,6 +627,8 @@ def v3_comparisons(rows, evaluation_from):
             "duration": _finite(analysis.get("duration_ms")),
             "performance": analysis.get("performance") or {},
             "usage": _json_object(row.get("gpt_v2_usage_json")),
+            "research": analysis.get("gpt_v2_research") or {},
+            "research_usage": _json_object(row.get("gpt_v2_research_usage_json")),
             "stage": analysis.get("reversal_stage_c_v3") or "unavailable",
             "korea_hour": f"{at.hour:02d}:00" if at else "unavailable",
             "volatility_atr10_pct": "unavailable" if volatility is None else
@@ -670,6 +682,10 @@ def v3_comparisons(rows, evaluation_from):
             "v3_gpt_completion_rate": sum(row["gpt_scored"] for row in v3) / len(v3) if v3 else None,
             "v3_latency": _latency([row["duration"] for row in v3 if row["duration"] is not None]),
             "v3_api_usage": _usage_stats([row["usage"] for row in v3 if row["usage"]]),
+            "v3_rejected_research": {
+                "status_counts": dict(Counter(row["research"]["status"] for row in v3 if row["research"])),
+                "api_usage": _usage_stats([row["research_usage"] for row in v3 if row["research_usage"]]),
+            },
             "v3_kis_requests": sum(row["performance"].get("kis_request_count", 0) for row in v3),
         }
     return {"version": "pr145-c-v3-summary-1", "holdout_from_kst": evaluation_from.isoformat(),

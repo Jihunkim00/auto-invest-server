@@ -409,6 +409,7 @@ class KisWatchlistPreviewService:
                     decision_timestamp, preview_started, a_quant_scan_finished,
                     cutoff=shadow_cutoff, scan_started_at=scan_started_at, freeze_wall=freeze_wall,
                     data_collection_ms=data_collection_ms, a_ranking_ms=a_ranking_ms, trigger_source=trigger_source,
+                    live_capture=live_capture and shadow_cutoff == freeze_wall,
                 )
                 v2_status = "pending" if worker.submit(shared, db.get_bind()) else "skipped_capacity"
             except Exception:
@@ -1119,7 +1120,7 @@ class KisWatchlistPreviewService:
     def _gpt_shadow_snapshot(run_key, schedule, candidates, quotes, intraday, market_context,
                              market_regime, decision, started, a_finished, *, cutoff=None,
                              scan_started_at=None, freeze_wall=None, data_collection_ms=None, a_ranking_ms=None,
-                             trigger_source=None):
+                             trigger_source=None, live_capture=False):
         cutoff = cutoff or decision
         snapshot_started = time.perf_counter()
         slot = schedule.get("scheduler_slot")
@@ -1155,7 +1156,7 @@ class KisWatchlistPreviewService:
         frozen_at = time.perf_counter()
         content = json.dumps({
             "schedule": schedule, "candidates": frozen_candidates, "market_context": market_context,
-            "trigger_source": trigger_source,
+            "trigger_source": trigger_source, "live_capture": live_capture,
             "runtime_a_rank_source": "scheduled_runtime_top_five"
             if trigger_source in SCHEDULED_SCAN_TRIGGERS and scheduled_slot else "runtime_top_five",
             "market_regime": market_regime,

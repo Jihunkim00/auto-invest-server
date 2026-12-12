@@ -480,6 +480,148 @@ def test_real_v3_gate_before_shadow_gpt_and_persistence(shadow_db, qualifies, gp
         assert result["duration_ms"] < 60000
 
 
+@pytest.fixture
+def research_scan(shadow_db, monkeypatch):
+    import time
+
+    from app.config import get_settings
+    from app.services import kis_gpt_shadow_service as shadow
+
+    _, sessions = shadow_db
+    samples = {
+        "010170": scoring_inputs(CONFIRMED[:-3] + [100.45, 101.15, 102]),
+        "032640": scoring_inputs(CONFIRMED[:-3] + [100.45, 101.15, 102]),
+        "005930": scoring_inputs(),
+    }
+    now = samples["005930"]["decision"]
+    calls = []
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            assert kwargs["max_retries"] == 0
+            self.responses = SimpleNamespace(create=self.create)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def create(self, **kwargs):
+            calls.append(json.loads(kwargs["input"]))
+            scores = {"component_scores": dict.fromkeys(shadow.WEIGHTS, 100), "price_action_supported": True,
+                      "stop_loss_risk_level": "low", "corporate_event_risk_level": "low"}
+            return SimpleNamespace(model=kwargs["model"], usage={"input_tokens": 100, "output_tokens": 100},
+                                   output_text=json.dumps({"confidence": 1, "gpt_reason_v2": "Fixture",
+                                                           "short": scores, "long": scores}))
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(shadow, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(shadow, "datetime", FixtureClock)
+    settings = get_settings().model_copy(update={"openai_api_key": "fake",
+                                                 "kis_gpt_shadow_rejected_research_enabled": True})
+
+    def run(run_key, symbols=("010170",), *, owner=2, enabled=True, trigger="user_scheduler",
+            live_capture=True, truncated=False, future=False, no_history=False, monthly_budget=None):
+        profile = {"id": owner, "owner_user_id": owner, "effective_settings": {"exit": {
+            "stop_loss_enabled": True, "stop_loss_pct": -1.3, "take_profit_enabled": True, "take_profit_pct": 3,
+        }}}
+        schedule = shadow.schedule_snapshot(profile, now, "11:00", {}, user_scheduled=True)
+        if truncated:
+            schedule["analysis_horizons"]["long"]["status"] = "session_truncated"
+        candidates = []
+        for rank, symbol in enumerate(symbols, 1):
+            inputs = samples[symbol]
+            candidates.append({
+                "symbol": symbol, "a_rank": rank, "a_score": 80, "price": inputs["entry"],
+                "daily": inputs["daily"], "minute": inputs["raw_minute"], "daily_observed": True,
+                "minute_observed": True, "daily_received_at": (now + MINUTE if future else now).isoformat(),
+                "minute_received_at": now.isoformat(), "known_daily_adjusted": True,
+            })
+        started = time.perf_counter()
+        snapshot = ShadowSnapshot(run_key, now, started, started, json.dumps({
+            "schedule": schedule, "performance": {}, "market_context": {}, "market_regime": {},
+            "timing": {"scheduled_slot_at": now.isoformat()}, "trigger_source": trigger,
+            "runtime_a_rank_source": "scheduled_runtime_top_five", "live_capture": live_capture,
+            "candidates": candidates,
+        }))
+        worker = KisGptShadowWorker(settings.model_copy(update={
+            "kis_gpt_shadow_rejected_research_enabled": enabled, "openai_v2_monthly_budget_usd": monthly_budget,
+        }), market_data_factory=FakeKisClient)
+        worker.history.read = lambda symbol, _: ([] if no_history else samples[symbol]["history"], None)
+        try:
+            worker._run(snapshot, sessions)
+        finally:
+            worker.close()
+        with sessions() as db:
+            return [json.loads(db.get(KisGptShadowObservation, f"{run_key}:{symbol}").analysis_json)
+                    for symbol in symbols]
+
+    return run, calls, sessions
+
+
+def test_rejected_research_preserves_entry_decision_and_standard_dispatch_priority(research_scan):
+    run, calls, sessions = research_scan
+    rejected, tied, standard = run("sol-1", ("032640", "010170", "005930"))
+    assert [call["symbol"] for call in calls] == ["005930", "032640"]
+    assert standard["gpt_v2_research"]["status"] == "standard_path"
+    assert standard["gpt_v2_status"] in {"completed", "partial"}
+    research = rejected["gpt_v2_research"]
+    assert research["scores"]["gpt_buy_score_v2"] == 100
+    assert research["status"] == "completed" and research["request_count"] == 1
+    assert research["data_eligible"] and research["research_eligible"] and research["selected"]
+    assert tied["gpt_v2_research"]["status"] == "not_selected"
+    assert not rejected["shadow_eligible"] and rejected["shadow_rank"] is None
+    assert rejected["shadow_final_score"] is None and rejected["gpt_buy_score_v2"] is None
+    assert rejected["gpt_v2_status"] == "skipped_c_gate"
+    assert calls[1]["research_context"]["failed_entry_gates"] == rejected["c_v3_block_reasons"]
+    replay = run("new-run-same-scheduler-slot")[0]["gpt_v2_research"]
+    assert replay["reason"] == "shadow_request_already_recorded" and replay["request_count"] == 0
+    assert len(calls) == 2
+    with sessions() as db:
+        requests = db.query(KisGptShadowRequest).all()
+        assert len(requests) == 2
+        usage = next(json.loads(row.usage_json) for row in requests if row.request_key.startswith("c-v3-rejected"))
+        assert usage["request_count"] == 1 and usage["retry_count"] == 0
+
+
+@pytest.mark.parametrize(("kwargs", "reason"), [
+    ({"enabled": False}, "policy_disabled"),
+    ({"trigger": "manual_kis_preview"}, "scheduled_runtime_top_five_unavailable"),
+    ({"live_capture": False}, "scheduled_runtime_top_five_unavailable"),
+    ({"truncated": True}, "critical_data_unavailable"),
+    ({"future": True}, "critical_data_unavailable"),
+    ({"no_history": True}, "critical_data_unavailable"),
+    ({"monthly_budget": 0}, "shadow_budget_exceeded"),
+])
+def test_rejected_research_fails_closed(research_scan, kwargs, reason):
+    run, calls, sessions = research_scan
+    result = run("research-veto", **kwargs)[0]
+    assert result["gpt_v2_research"]["reason"] == reason
+    assert result["shadow_eligible"] is False
+    assert not calls
+    with sessions() as db:
+        assert db.query(KisGptShadowRequest).count() == 0
+
+
+def test_rejected_research_daily_cap_and_production_priority(research_scan):
+    from app.services.kis_gpt_shadow_service import production_gpt_request
+
+    run, calls, sessions = research_scan
+    with production_gpt_request():
+        assert run("busy")[0]["gpt_v2_research"]["reason"] == "production_gpt_busy"
+    for owner in (4, 3, 2):
+        assert run(f"owner-{owner}", owner=owner)[0]["gpt_v2_research"]["status"] == "completed"
+    assert run("server-cap", owner=5)[0]["gpt_v2_research"]["reason"] == "rejected_research_daily_limit"
+    assert len(calls) == 3
+    with sessions() as db:
+        assert db.query(KisGptShadowRequest).count() == 3
+
+
 def test_versioned_export_keeps_legacy_data_and_matches_only_same_reference(shadow_db):
     _, sessions = shadow_db
     now = OPEN + 120 * MINUTE
