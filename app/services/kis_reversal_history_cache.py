@@ -1,5 +1,5 @@
 """Bounded public KRX minute-history cache, independent of the order database."""
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 import json
@@ -56,6 +56,9 @@ class KisReversalHistoryCache:
         self._fetch_lock = threading.Lock()
         self._entries = OrderedDict()
         self._next_symbol = 0
+        self._maintenance_turns = 0
+        self._recent_turns = 0
+        self._last_batch = None
         self.path = Path(path) if path else None
         self.daily_budget = max(0, daily_budget)
         self.clock = clock or (lambda: datetime.now(KST))
@@ -148,29 +151,69 @@ class KisReversalHistoryCache:
         states = self._states(symbol, windows)
         if states is None:
             return None, None
+        verified, diagnostics = self._readiness(symbol, windows, states, cutoff)
+        previous = prior_sessions(windows[0].regular_open.date()) if windows else ()
+        diagnostics["previous_trading_day_ready"] = self._previous_readiness(symbol, windows, previous, states)
+        with self._lock:
+            batch = self._last_batch
+        if batch and batch["trading_date"] == day.isoformat() and (not cutoff or batch["finished_at"] <= cutoff.isoformat()):
+            diagnostics["last_warmup_batch"] = {key: value for key, value in batch.items() if key != "symbols"}
+            diagnostics["last_symbol_collection"] = batch["symbols"].get(symbol)
+        diagnostics["daily_request_budget"] = self._budget_status(day, cutoff)
+        return verified, diagnostics
+
+    def _readiness(self, symbol, windows, states, cutoff=None):
         verified, coverage, failures = [], [], []
-        contiguous = True
+        blocker = None
+        required = MIN_HISTORY
+        remaining = 0
         for session in windows:
             key = self._key(symbol, session)
             entry = states.get(key)
             if not entry or not self._matches(entry, session) or (cutoff and entry["updated"] > cutoff.timestamp()):
-                contiguous = False
-                continue
-            complete = entry["complete"]
-            if complete is None or (cutoff and entry["verified_at"] > cutoff.timestamp()):
-                contiguous = False
-            if contiguous:
+                entry = None
+            complete = entry["complete"] if entry else None
+            if complete and cutoff and entry["verified_at"] > cutoff.timestamp():
+                complete = None
+            if complete is None:
+                blocker = blocker or key[2]
+                if required > 0:
+                    remaining += 1
+            elif blocker is None:
                 verified.append(complete)
-            if entry.get("last_failure"):
-                failures.append(entry["last_failure"])
-            coverage.append({"date": key[2], **entry["coverage"], "pages": entry["pages"],
-                             "next_cursor": entry["cursor"].isoformat() if entry["cursor"] else None,
-                             "status": entry["outcome"], "completed_30m": len(complete[30]) if complete else 0})
+            if required > 0:
+                required -= sum((end - start) // (30 * MINUTE) for start, end in session.continuous_segments)
+            if entry:
+                if entry.get("last_failure"):
+                    failures.append(entry["last_failure"])
+                coverage.append({"date": key[2], **entry["coverage"], "pages": entry["pages"],
+                                 "next_cursor": entry["cursor"].isoformat() if entry["cursor"] else None,
+                                 "status": entry["outcome"], "completed_30m": len(complete[30]) if complete else 0,
+                                 "repair_attempts": int(entry.get("repaired", False)),
+                                 "requests": entry.get("requests")})
         return list(reversed(verified)), {
             "sessions": coverage, "verified_sessions": sum(item["status"] == "verified" for item in coverage),
             "last_prefetch_failure": max(failures, key=lambda item: item["at"], default=None),
-            "daily_request_budget": self._budget_status(day, cutoff),
+            "contiguous_completed_30m": sum(len(item[30]) for item in verified),
+            "minimum_completed_30m": MIN_HISTORY, "target_completed_30m": TARGET_HISTORY,
+            "latest_required_session": windows[0].regular_open.date().isoformat() if windows else None,
+            "first_blocking_session": blocker, "remaining_sessions_for_minimum": remaining if required <= 0 else None,
         }
+
+    def _previous_readiness(self, symbol, windows, previous, states):
+        if not windows or states is None:
+            return None
+        # The previous day's last session can fall outside today's cache lookup
+        # and matter when exceptional sessions supply fewer than 12 candles.
+        if len(previous) == HISTORY_SESSIONS and self._key(symbol, previous[-1]) not in states and (
+                sum((end - start) // (30 * MINUTE) for session in previous[:-1]
+                    for start, end in session.continuous_segments) < MIN_HISTORY):
+            older = self._states(symbol, previous)
+            if older is None:
+                return None
+            states = {**older, **states}
+        _, diagnostics = self._readiness(symbol, previous, states, windows[0].official_close)
+        return diagnostics["contiguous_completed_30m"] >= MIN_HISTORY
 
     def get(self, symbol, as_of):
         return self.read(symbol, as_of)[0]
@@ -213,56 +256,179 @@ class KisReversalHistoryCache:
             logger.info("C V3 history request budget unavailable type=%s", type(exc).__name__)
             return False
 
-    def warm(self, market, symbols, day, *, closed, priority=()):
-        # Revalidation can run with the network budget disabled.
-        symbols = tuple(dict.fromkeys((*priority, *symbols)))
+    def warm(self, market, symbols, day, *, closed, priority=(), current=()):
+        started = time.perf_counter()
         if not self._fetch_lock.acquire(blocking=False):
+            logger.info("C V3 history warm-up deferred trading_date=%s reason=history_worker_busy", day)
             return 0
         try:
-            deadline = time.perf_counter() + MAX_PREFETCH_SECONDS
+            deadline = started + MAX_PREFETCH_SECONDS
             windows = prior_sessions(day)
+            previous_windows = prior_sessions(windows[0].regular_open.date()) if windows else ()
+            known = self._cached_symbols(windows[1]) if len(windows) > 1 and not closed() else ()
+            requested = tuple(dict.fromkeys((*priority, *current, *symbols)))
             pending = self._legacy_partial_symbols(windows) if not closed() else ()
-            states = self._revalidate(tuple(dict.fromkeys((*symbols, *pending))), windows, deadline, closed)
-            if not symbols or not self.daily_budget or not hasattr(market, "history_page"):
-                return 0
-            spacing = max(2.0, 2 * market.settings.kis_read_only_min_interval_seconds)
-            count = 0
-            preferred = set(priority)
-            for page in range(MAX_PREFETCH_CALLS):
-                if closed() or time.perf_counter() + .25 >= deadline:
-                    break
-                offset = (self._next_symbol + page) % len(symbols)
-                candidates = []
-                for symbol in symbols[offset:] + symbols[:offset]:
-                    if (symbol_states := states.get(symbol)) is not None:
-                        bars, selected = self._next_page(symbol, windows, symbol_states)
-                        if selected and bars < TARGET_HISTORY:
-                            candidates.append(((bars >= MIN_HISTORY, symbol not in preferred), symbol, selected))
-                if not candidates:
-                    break
-                _, symbol, (session, cursor, repair) = min(candidates, key=lambda candidate: candidate[0])
-                request_day = self.clock().date()
-                if not self._budget(request_day, 1):
-                    logger.info("C V3 history request budget unavailable or exhausted date=%s", request_day)
-                    break
-                trade_date = session.regular_open.date()
-                rows, hits = market.history_page(symbol, trade_date, cursor, deadline)
-                count += hits
-                if hits:
-                    if not self._add_page(symbol, session, rows, cursor, repair, states[symbol]):
-                        break
-                else:
-                    self._budget(request_day, -1)
-                    logger.debug("C V3 history admission deferred symbol=%s date=%s cursor=%s",
-                                 symbol, trade_date, cursor)
-                # The shadow admission guard includes production activity and the
-                # last shadow request. Defer to it even if a request was denied.
-                if not closed():
-                    time.sleep(max(0, min(spacing, deadline - time.perf_counter())))
-            self._next_symbol = (self._next_symbol + 1) % len(symbols)
-            return count
+            states = self._revalidate(tuple(dict.fromkeys((*requested, *known, *pending))), windows, deadline, closed)
+            previous = {symbol: self._previous_readiness(symbol, windows, previous_windows, states.get(symbol))
+                        for symbol in (*requested, *(symbol for symbol in known if symbol not in requested))}
+            candidates = tuple(symbol for symbol in previous if symbol in requested or previous[symbol])
+            origins = {symbol: ("recent_runtime_top_five" if symbol in priority else
+                                "current_runtime_top_five" if symbol in current else
+                                "previous_day_cache" if symbol not in requested else "runtime_rank_unavailable_fallback")
+                       for symbol in candidates}
+            return self._collect(market, day, windows, states, previous, candidates, origins, closed, started, deadline)
         finally:
             self._fetch_lock.release()
+
+    def _collect(self, market, day, windows, states, previous, symbols, origins, closed, started, deadline):
+        initial = {symbol: self._readiness(symbol, windows, states.get(symbol) or {})[1] for symbol in symbols}
+        requests = Counter()
+        deferrals = {}
+        last_priority = {}
+        reached = {}
+        exit_reason = "batch_request_limit"
+        count = 0
+        offset = self._next_symbol % max(1, len(symbols))
+        order = list(symbols[offset:] + symbols[:offset])
+        for attempt in range(MAX_PREFETCH_CALLS):
+            if closed() or time.perf_counter() + .25 >= deadline:
+                exit_reason = "worker_closed" if closed() else "batch_time_limit"
+                break
+            if not windows or not symbols or not self.daily_budget or not hasattr(market, "history_page"):
+                exit_reason = ("calendar_sessions_unavailable" if not windows else "no_candidates" if not symbols
+                               else "daily_budget_disabled" if not self.daily_budget else "history_provider_unavailable")
+                break
+            work = []
+            minimum_pending = False
+            for symbol in order:
+                if states.get(symbol) is None:
+                    deferrals[symbol] = "cache_state_unavailable"
+                    continue
+                bars, page = self._next_page(symbol, windows, states[symbol])
+                priority = self._collection_priority(bars, page, windows, previous[symbol], origins[symbol])
+                last_priority.setdefault(symbol, priority)
+                minimum_pending |= bars < MIN_HISTORY
+                if page and bars < TARGET_HISTORY:
+                    work.append((priority, symbol, page))
+            if minimum_pending:
+                work = [item for item in work if item[0] != 5]
+            if not work:
+                exit_reason = "minimum_readiness_blocked" if minimum_pending else "no_collectible_sessions"
+                break
+            # Give new candidates a turn even when a large ready cohort rolls
+            # over at once. Rotation also applies within each priority class.
+            new_work = [item for item in work if item[0] in (2, 3)]
+            if self._maintenance_turns >= MAX_PAGES_PER_SESSION and new_work:
+                work = new_work
+            current_work = [item for item in work if origins[item[1]] == "current_runtime_top_five" and item[0] == 3]
+            if self._recent_turns >= MAX_PAGES_PER_SESSION and current_work and min(item[0] for item in work) > 1:
+                work = current_work
+            priority, symbol, (session, cursor, repair) = min(work, key=lambda item: item[0])
+            order.remove(symbol)
+            order.append(symbol)
+            if attempt:
+                spacing = max(2.0, 2 * market.settings.kis_read_only_min_interval_seconds)
+                time.sleep(max(0, min(spacing, deadline - time.perf_counter())))
+                if closed() or time.perf_counter() + .25 >= deadline:
+                    exit_reason = "worker_closed" if closed() else "batch_time_limit"
+                    break
+            last_priority[symbol] = priority
+            request_day = self.clock().date()
+            if not self._budget(request_day, 1):
+                budget = self._budget_status(request_day, None)
+                exit_reason = ("daily_budget_exhausted" if budget and (budget["used"] or 0) >= self.daily_budget
+                               else "daily_budget_storage_unavailable")
+                break
+            rows, hits = market.history_page(symbol, session.regular_open.date(), cursor, deadline)
+            count += hits
+            requests[symbol] += hits
+            self._maintenance_turns = self._maintenance_turns + 1 if priority == 1 else 0
+            if priority in (2, 3):
+                self._recent_turns = self._recent_turns + 1 if priority == 2 else 0
+            if not hits:
+                self._budget(request_day, -1)
+                deferrals[symbol] = getattr(market, "history_defer_reason", None) or "kis_admission_deferred"
+                continue
+            deferrals.pop(symbol, None)
+            if not self._add_page(symbol, session, rows, cursor, repair, states[symbol]):
+                deferrals[symbol] = exit_reason = "cache_write_contention_or_storage_failure"
+                break
+            bars, _ = self._next_page(symbol, windows, states[symbol])
+            if bars >= MIN_HISTORY and initial[symbol]["contiguous_completed_30m"] < MIN_HISTORY:
+                reached.setdefault(symbol, round(time.perf_counter() - started, 3))
+        self._next_symbol = offset + 1
+        self._record_batch(day, windows, states, previous, origins, initial, requests, last_priority, deferrals,
+                           reached, count, exit_reason, started)
+        return count
+
+    @staticmethod
+    def _collection_priority(bars, page, windows, previous_ready, origin):
+        if bars >= MIN_HISTORY:
+            return 5
+        if previous_ready and page and page[0] == windows[0]:
+            return 1
+        if page and page[2]:
+            return 4
+        return 2 if origin == "recent_runtime_top_five" else 3
+
+    def _record_batch(self, day, windows, states, previous, origins, initial, requests, priorities, deferrals,
+                      reached, count, exit_reason, started):
+        per_symbol = {}
+        for symbol, origin in origins.items():
+            _, readiness = self._readiness(symbol, windows, states.get(symbol) or {})
+            bars = readiness["contiguous_completed_30m"]
+            blocker = next((entry for entry in readiness["sessions"]
+                            if entry["date"] == readiness["first_blocking_session"]), {})
+            terminal = blocker.get("status")
+            deferred = deferrals.get(symbol)
+            if bars < TARGET_HISTORY and not deferred:
+                deferred = (terminal if terminal in {"provider_unavailable", "pagination_stalled",
+                            "invalid_session_rows", "missing_continuous_intervals"} else exit_reason)
+            per_symbol[symbol] = {
+                "previous_trading_day_ready": previous[symbol], "contiguous_completed_30m": bars,
+                "priority": priorities.get(symbol), "collection_reason": origin, "requests": requests[symbol],
+                "priority_reason": {1: "latest_session_for_previous_ready_symbol", 2: "recent_runtime_top_five",
+                                    3: origin, 4: "repair_blocking_gap", 5: "optional_history"}.get(priorities.get(symbol)),
+                "deferred_work_reason": deferred, "seconds_to_minimum": reached.get(symbol),
+                "verified_sessions_reused": initial[symbol]["verified_sessions"],
+            }
+        budget = self._budget_status(self.clock().date(), None)
+        batch = {
+            "trading_date": day.isoformat(), "finished_at": self.clock().isoformat(),
+            "candidates_considered": len(origins), "requests_used": count,
+            "daily_budget_remaining": self.daily_budget - (budget["used"] or 0) if budget else None,
+            "elapsed_seconds": round(time.perf_counter() - started, 3), "exit_reason": exit_reason,
+            "symbols_maintained": [symbol for symbol in origins if previous[symbol]
+                                   and per_symbol[symbol]["contiguous_completed_30m"] >= MIN_HISTORY],
+            "newly_ready_symbols": [symbol for symbol in reached if not previous[symbol]],
+            "symbols_losing_readiness": [symbol for symbol in origins if previous[symbol]
+                                         and per_symbol[symbol]["contiguous_completed_30m"] < MIN_HISTORY],
+            "runtime_top_five_candidates": sum(origin.endswith("runtime_top_five") for origin in origins.values()),
+            "runtime_top_five_ready": sum(origins[symbol].endswith("runtime_top_five")
+                                          and row["contiguous_completed_30m"] >= MIN_HISTORY
+                                          for symbol, row in per_symbol.items()),
+            "symbols": per_symbol,
+        }
+        with self._lock:
+            self._last_batch = batch
+        logger.info("C V3 history warm-up batch %s", batch)
+
+    def _cached_symbols(self, session):
+        key = self._key("", session)
+        if not self.path:
+            with self._lock:
+                return tuple(sorted({entry[1] for entry, state in self._entries.items()
+                                     if entry[2:] == key[2:] and state["complete"] is not None}))
+        try:
+            with self._connect() as db:
+                if db is not None:
+                    return tuple(symbol for symbol, in db.execute("""
+                        select distinct symbol from verified_session
+                        where source=? and trade_date=? and opened=? and closed=? order by symbol
+                        """, (key[0], *key[2:])))
+        except (OSError, sqlite3.Error) as exc:
+            logger.info("C V3 previous readiness candidates unavailable type=%s", type(exc).__name__)
+        return ()
 
     def _legacy_partial_symbols(self, windows):
         if not self.path or not windows:
@@ -307,6 +473,7 @@ class KisReversalHistoryCache:
                 acquired = entry.get("acquired_at", entry["updated"])
                 state = self._evaluate(session, entry["rows"], acquired, entry["pages"], entry["cursor"],
                                        repaired=entry.get("repaired", False), previous_failure=entry.get("last_failure"))
+                state["requests"] = entry.get("requests")
                 if not self._store(key, state, symbol_states, old_key=previous_key):
                     # Never request fresh pages before the saved rows have
                     # successfully gone through revalidation.
@@ -385,6 +552,8 @@ class KisReversalHistoryCache:
             previous_failure=previous.get("last_failure"), provider_failure=rows is None and not repair,
             stalled=rows is not None and not repair and next_cursor >= requested_cursor,
         )
+        state["requests"] = (previous.get("requests") or previous.get("pages", 0)
+                             + int(previous.get("repaired", False))) + 1
         logger.info("C V3 history symbol=%s date=%s request_cursor=%s pages=%d outcome=%s coverage=%s completed_30m=%d",
                     symbol, key[2], requested_cursor, state["pages"], state["outcome"], state["coverage"],
                     len(state["complete"][30]) if state["complete"] else 0)

@@ -237,7 +237,7 @@ def test_historical_page_uses_official_krx_date_cursor_and_interval_volume(monke
     assert path.endswith("inquire-time-dailychartprice") and tr_id == "FHKST03010230"
     assert params["FID_INPUT_DATE_1"] == day.strftime("%Y%m%d") and params["FID_INPUT_HOUR_1"] == "090500"
     assert params["FID_COND_MRKT_DIV_CODE"] == "J" and params["FID_PW_DATA_INCU_YN"] == "N"
-    assert extra == {"allow_continuation": True}
+    assert extra["allow_continuation"] is True
     market.settings.kis_env = "paper"
     assert market.history_page("005930", day, cursor, 100) == (None, 0)
     assert len(calls) == 1

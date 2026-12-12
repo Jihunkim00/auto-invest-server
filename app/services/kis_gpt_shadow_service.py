@@ -41,6 +41,7 @@ SCORE_VERSION = "stop-loss-aware-v2.1"
 LEGACY_PROMPT_VERSION = "stop-loss-aware-ko-v2.1"
 PROMPT_VERSION = "stop-loss-aware-ko-v2.2-c-v3"
 V2_EXPERIMENT = "shadow_configured_v2"
+SCHEDULED_SCAN_TRIGGERS = ("automation_scheduler", "user_scheduler")
 METHOD_EXPERIMENT = "shadow_v2_prompt_v1_model_v1"
 MAX_OUTPUT_TOKENS = 3072
 MAX_INPUT_BYTES = 24000
@@ -382,6 +383,7 @@ class KisGptShadowWorker:
         self.current_minutes = {}
         self.disclosures = {}
         self._premarket_day = None
+        self._current_history = {}
         self.history = KisReversalHistoryCache(history_path, daily_budget=settings.kis_gpt_shadow_history_daily_requests)
 
     def close(self):
@@ -427,38 +429,81 @@ class KisGptShadowWorker:
         self._done(snapshot.run_key)
         if self.closed:
             return
-        items = json.loads(snapshot.payload_json)["candidates"]
-        symbols = tuple(item["symbol"] for item in items[:5])
-        self._submit_bounded(self.prefetch, self.prefetch_capacity,
-                             partial(self._warm_history, sessions, symbols, snapshot.decision.date()))
+        shared = json.loads(snapshot.payload_json)
+        symbols = tuple(item["symbol"] for item in shared["candidates"][:5])
+        day = snapshot.decision.date()
+        if shared.get("runtime_a_rank_source") == "scheduled_runtime_top_five":
+            with self.lock:
+                self._current_history = {symbol: at for symbol, at in self._current_history.items()
+                                         if at.date() == day and symbol not in symbols}
+                self._current_history.update(dict.fromkeys(reversed(symbols), snapshot.decision))
+                self._current_history = dict(list(self._current_history.items())[-15:])
+            symbols = ()
+        task = self._submit_bounded(self.prefetch, self.prefetch_capacity,
+                                    partial(self._warm_history, sessions, symbols, day, exclude=snapshot.run_key))
+        if task is None:
+            logger.info("C V3 history warm-up deferred trading_date=%s reason=prefetch_worker_busy", day)
 
-    def _warm_history(self, sessions, symbols, day):
+    def _warm_history(self, sessions, symbols, day, *, cutoff=None, exclude=None):
         try:
             market = self.market_data_factory(self.settings, sessions, self.kis_capacity)
-            self._prepare_history(market, sessions, symbols, day)
+            self._prepare_history(market, sessions, symbols, day, cutoff=cutoff, exclude=exclude)
         except Exception as exc:
             logger.warning("C V3 history warm-up failed error_type=%s", type(exc).__name__)
 
     @staticmethod
-    def _prior_top_five(sessions, day):
-        # Quant ABC records actual A rankings from scheduled runs. Only the
-        # public symbols are reused. Account-specific evidence stays scoped.
+    def _prior_top_five(sessions, cutoff, *, exclude=None):
+        # The runtime list was frozen before C filtering. The numeric ABC rank
+        # is usable only as explicitly labeled fallback when that list is absent.
         row = QuantABObservation
-        start = datetime.combine(day, wall_time.min, tzinfo=KST)
         actual = and_(row.provider == "kis", row.market == "KR", row.authoritative_variant == "A",
-                      row.trigger_source.in_(("automation_scheduler", "user_scheduler")),
-                      row.a_rank.between(1, 5), row.observed_at < start, row.observed_at >= start - timedelta(days=7))
-        latest = select(row.run_key).where(actual).order_by(row.observed_at.desc(), row.id.desc()).limit(1)
+                      row.trigger_source.in_(SCHEDULED_SCAN_TRIGGERS),
+                      row.observed_at < cutoff, row.observed_at >= cutoff - timedelta(days=7),
+                      row.created_at <= cutoff.astimezone(UTC))
+        if exclude:
+            actual = and_(actual, row.run_key != exclude)
+        metadata = row.intraday_snapshot_metadata_json
+        order = (row.observed_at.desc(), row.id.desc())
+        ranked = {}
+        runs = set()
         with sessions() as db:
-            return tuple(db.scalars(select(row.symbol).where(actual, row.run_key == latest.scalar_subquery())
-                                    .order_by(row.a_rank).limit(5)))
+            for run, raw in db.execute(select(row.run_key, metadata).where(
+                    actual, metadata.contains('"a_top_symbols"')).order_by(*order).limit(60)):
+                if run in runs:
+                    continue
+                try:
+                    saved = json.loads(raw).get("gpt_shadow") or {}
+                    ordered = saved.get("a_top_symbols")
+                    if (not isinstance(ordered, list) or not 1 <= len(ordered) <= 5
+                            or any(not isinstance(symbol, str) or not symbol.isascii()
+                                   or not symbol.isdecimal() or len(symbol) != 6 for symbol in ordered)):
+                        continue
+                    captured = timestamp(saved.get("runtime_a_rank_captured_at"))
+                    if captured and captured >= cutoff:
+                        continue
+                except (AttributeError, ValueError, TypeError):
+                    continue
+                runs.add(run)
+                for symbol in ordered:
+                    ranked.setdefault(symbol, None)
+                if len(runs) >= 3:
+                    break
+            if ranked:
+                return tuple(ranked), ()
+            fallback = and_(actual, row.a_rank.between(1, 5))
+            latest = select(row.run_key).where(fallback).order_by(*order).limit(1)
+            return (), tuple(db.scalars(select(row.symbol).where(
+                fallback, row.run_key == latest.scalar_subquery()).order_by(row.a_rank, row.symbol).limit(5)))
 
-    def _prepare_history(self, market, sessions, symbols, day):
-        priority = self._prior_top_five(sessions, day)
-        calls = self.history.warm(market, symbols, day, closed=lambda: self.closed, priority=priority)
-        if calls:
-            logger.info("C V3 history warm-up trading_date=%s symbol_count=%s kis_request_count=%s",
-                        day, len(set(symbols) | set(priority)), calls)
+    def _prepare_history(self, market, sessions, symbols, day, *, cutoff=None, exclude=None):
+        cutoff = cutoff or min(datetime.now(KST), datetime.combine(day + timedelta(days=1), wall_time.min, KST))
+        priority, fallback = self._prior_top_five(sessions, cutoff, exclude=exclude)
+        with self.lock:
+            current = tuple(symbol for symbol, at in reversed(self._current_history.items())
+                            if at.date() == day and at <= cutoff)
+        # Pass only symbol IDs into the shared public history cache.
+        self.history.warm(market, (*symbols, *fallback), day, closed=lambda: self.closed,
+                          priority=priority, current=current)
 
     def prefetch_premarket(self, now, sessions):
         if self.closed or not self.settings.kis_enabled or not 8 <= now.hour < 9 or now.weekday() >= 5:
@@ -467,15 +512,14 @@ class KisGptShadowWorker:
         with self.lock:
             if self._premarket_day == day:
                 return
-            task = self._submit_bounded(self.prefetch, self.prefetch_capacity,
-                                        partial(self._premarket, sessions, day))
+            task = self._submit_bounded(self.prefetch, self.prefetch_capacity, partial(self._premarket, sessions, now))
             if task is not None:
                 self._premarket_day = day
 
-    def _premarket(self, sessions, day):
+    def _premarket(self, sessions, now):
         try:
-            if MarketCalendarService().is_trading_day("KR", day):
-                self._warm_history(sessions, (), day)
+            if MarketCalendarService().is_trading_day("KR", now):
+                self._warm_history(sessions, (), now.date(), cutoff=now)
         except Exception as exc:
             logger.warning("C V3 premarket history failed error_type=%s", type(exc).__name__)
 
@@ -568,7 +612,9 @@ class KisGptShadowWorker:
         for item, result in zip(shared["candidates"], results):
             result.update({key: item.get(key) for key in QUOTE_PROVENANCE})
             result.update(shared.get("timing", {}), shadow_analysis_started_at=run_started_at,
-                          price_captured_at=item.get("captured_at"))
+                          price_captured_at=item.get("captured_at"),
+                          runtime_a_rank=item["a_rank"] if shared.get("runtime_a_rank_source") else None,
+                          runtime_a_rank_source=shared.get("runtime_a_rank_source") or "unavailable")
         shared["performance"]["shadow_queue_wait_ms"] = round((run_started - snapshot.frozen_at) * 1000, 2)
         try:
             self._persist(session_factory, snapshot, schedule, results, pending=True)

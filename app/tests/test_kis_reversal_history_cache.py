@@ -3,7 +3,7 @@ import random
 import sqlite3
 import threading
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -214,6 +214,93 @@ def test_prefetch_checks_previous_actual_top_five_before_optional_expansion(monk
     assert sum(len(day[30]) for day in cache.get("000660", OPEN)) == 36
 
 
+class FakeKisClient:
+    settings = SimpleNamespace(kis_read_only_min_interval_seconds=1)
+
+    def __init__(self, sessions):
+        self.rows = {session.regular_open.date(): tuple(normal_minutes(session)) for session in sessions}
+        self.calls = []
+
+    def history_page(self, symbol, day, cursor, deadline):
+        self.calls.append((symbol, day, cursor))
+        return [row for row in self.rows[day] if row["timestamp"] <= cursor.isoformat()][-120:], 1
+
+
+def test_rollover_maintains_hmm_and_resumes_new_candidate_before_optional_history(tmp_path, monkeypatch):
+    day = datetime(2026, 12, 9, 8, tzinfo=KST)
+    windows = prior_sessions(day.date())
+    previous_day = windows[0].regular_open.date()
+    previous = prior_sessions(previous_day)
+    now = datetime.combine(previous_day, day.time(), KST)
+    cache = KisReversalHistoryCache(tmp_path / "history.sqlite3", daily_budget=8, clock=lambda: now)
+    for symbol, sessions in (("011200", previous), ("005930", windows[1:5])):
+        for session in sessions:
+            assert cache._add_page(symbol, session, normal_minutes(session), session.official_close, False, {})
+    assert cache.read("011200", now)[1]["contiguous_completed_30m"] == 108
+    now = day
+    _, before = cache.read("011200", now)
+    assert before["previous_trading_day_ready"] and before["contiguous_completed_30m"] == 0
+    assert before["first_blocking_session"] == previous_day.isoformat()
+    assert before["remaining_sessions_for_minimum"] == 1
+
+    fake = FakeKisClient(windows)
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.time.sleep", lambda _: None)
+    monkeypatch.setattr("app.services.kis_reversal_history_cache.MAX_PREFETCH_CALLS", 5)
+    assert cache.warm(fake, (), day.date(), closed=lambda: False, priority=("005930",)) == 5
+    assert [(symbol, date) for symbol, date, _ in fake.calls] == [
+        *[("011200", previous_day)] * 4, ("005930", previous_day),
+    ]
+    _, ready = cache.read("011200", now)
+    assert ready["contiguous_completed_30m"] == 108
+    assert ready["last_warmup_batch"]["symbols_maintained"] == ["011200"]
+    assert ready["last_warmup_batch"]["runtime_top_five_ready"] == 0
+    assert ready["last_symbol_collection"]["verified_sessions_reused"] == 8
+    assert ready["last_symbol_collection"]["seconds_to_minimum"] is not None
+    assert ready["last_warmup_batch"]["exit_reason"] == "batch_request_limit"
+
+    resumed = KisReversalHistoryCache(cache.path, daily_budget=8, clock=lambda: now)
+    _, partial = resumed.read("005930", now)
+    cursor = partial["sessions"][0]["next_cursor"]
+    assert partial["sessions"][0]["pages"] == 1
+    assert resumed.warm(fake, (), day.date(), closed=lambda: False, priority=("005930",)) == 3
+    assert fake.calls[5][2].isoformat() == cursor
+    assert all(symbol == "005930" and date == previous_day for symbol, date, _ in fake.calls[4:])
+    _, ready = resumed.read("005930", now)
+    assert ready["contiguous_completed_30m"] == 60
+    assert ready["last_warmup_batch"]["newly_ready_symbols"] == ["005930"]
+    assert ready["last_warmup_batch"]["exit_reason"] == "daily_budget_exhausted"
+    assert ready["daily_request_budget"]["used"] == 8
+    assert ready["sessions"][0]["requests"] == 4
+
+
+def test_saved_runtime_top_five_wins_over_post_filter_ranks_and_respects_cutoff(db_session):
+    from app.db.models import QuantABObservation
+
+    cutoff = datetime(2026, 12, 9, 8, tzinfo=KST)
+    for run, trigger, created, rank, symbol, top in (
+        ("actual", "user_scheduler", cutoff - timedelta(hours=5), 1, "000001", ["011200", "005930"]),
+        ("actual", "user_scheduler", cutoff - timedelta(hours=5), 7, "011200", ["011200", "005930"]),
+        ("later", "automation_scheduler", cutoff + MINUTE, 1, "000002", ["000002"]),
+        ("manual", "manual_kis_preview", cutoff - MINUTE, 1, "000003", ["000003"]),
+    ):
+        db_session.add(QuantABObservation(
+            run_key=run, observation_key=f"{run}:{symbol}", trigger_source=trigger, symbol=symbol, a_rank=rank,
+            observed_at=cutoff - timedelta(days=1), created_at=created.astimezone(UTC),
+            intraday_snapshot_metadata_json=json.dumps({
+                "gpt_shadow": {"a_top_symbols": top, "effective_schedule_snapshot": {"profile_id": 18}},
+            }),
+        ))
+    db_session.commit()
+    from sqlalchemy.orm import sessionmaker
+
+    sessions = sessionmaker(bind=db_session.get_bind())
+    assert KisGptShadowWorker._prior_top_five(sessions, cutoff) == (("011200", "005930"), ())
+    for row in db_session.query(QuantABObservation).filter_by(run_key="actual"):
+        row.intraday_snapshot_metadata_json = "{}"
+    db_session.commit()
+    assert KisGptShadowWorker._prior_top_five(sessions, cutoff) == ((), ("000001",))
+
+
 def test_minimum_and_target_are_based_on_completed_sessions_with_macd_convergence():
     inputs = scoring_inputs()
     history = inputs["history"]
@@ -263,8 +350,8 @@ def test_premarket_shadow_queue_is_nonblocking_and_bounded(monkeypatch):
     started, release = threading.Event(), threading.Event()
     calls = []
 
-    def blocked(sessions, day):
-        calls.append(day)
+    def blocked(sessions, now):
+        calls.append(now)
         started.set()
         assert release.wait(5)
 
@@ -276,7 +363,7 @@ def test_premarket_shadow_queue_is_nonblocking_and_bounded(monkeypatch):
         worker.prefetch_premarket(now, None)
         # A production-priority request does not need the history worker to finish.
         with production_kis_request():
-            assert calls == [now.date()] and not release.is_set()
+            assert calls == [now] and not release.is_set()
     finally:
         release.set()
         worker.close()
