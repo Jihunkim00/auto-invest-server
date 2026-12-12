@@ -111,6 +111,30 @@ Use `--v2-summary path.json --evaluation-from YYYY-MM-DD` to designate a chronol
 
 The history worker maintains the latest completed session for previously ready symbols and prioritizes 60 contiguous completed 30-minute candles for recent and current runtime Pattern A Top 5 candidates. A normal continuous KRX session supplies 12 candles. Once the minimum work is complete, the worker can expand the cache toward 100. Use `historical_readiness` for contiguous coverage, page progress and recent batch results. The daily request budget covers the shared public-symbol cache. Batch diagnostics report how many symbols with saved runtime Top 5 provenance were ready.
 
-`KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED=true` opts into `c-v3-rejected-research-v1`. Sol may analyze one actual scheduled Top 5 candidate per scan after standard analysis, up to three reserved calls per KST trading day server-wide. A candidate needs valid C V3 inputs, 30- and 60-minute horizons, a C V3 score of at least 60, and an existing strategy risk rejection. The worker orders tied scores by runtime A rank and symbol. The request ledger tracks reservations and physical calls.
+`KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED` defaults to `false`. The following PowerShell commands set the configuration for a future backend launch from that shell.
 
-Research scores and selection status appear in `gpt_v2_research`. The export includes `gpt_v2_research_usage_json` from the existing request ledger. Research observations retain their failed entry gates and receive no Shadow final score or rank. The C V3 entry minimum remains 65.
+```powershell
+# Enable c-v3-rejected-research-v1
+$env:KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED = 'true'
+
+# Disable and roll back research activation
+$env:KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED = 'false'
+```
+
+Use the approved runtime configuration for an eventual activation. For rollback, set the same variable to `false` in that configuration and apply it in an approved maintenance window. Keep the request ledger so existing reservations, usage and observation history remain available. The workspace configuration uses the disabled default.
+
+Sol may analyze one actual scheduled Top 5 candidate per scan after standard analysis. A candidate needs valid C V3 inputs, 30- and 60-minute horizons, a C V3 score of at least 60, and an existing strategy risk rejection. The worker orders candidates by descending score, runtime A rank, then symbol. The server allows up to three research reservations per KST trading day across accounts. That means zero to three extra physical requests per trading day and zero automatic retries. A configured `OPENAI_V2_MONTHLY_BUDGET_USD` applies to the shared V2 ledger, including research. Its default is unset. The ledger retains the estimated reservation when dispatch or billing is uncertain.
+
+Research scores, the diagnostic blended score and selection status appear in `gpt_v2_research`. The ABC export includes `gpt_v2_research_reservation_day` and `gpt_v2_research_usage_json`. The usage summary reports logical reservations, confirmed physical requests, retries and unsettled reservations separately for the exported cohort. An unsettled reservation leaves physical dispatch unknown. The research export excludes these candidates from the passed entry funnel and preserves their legacy calculation in `legacy_entry_funnel_pass`. The diagnostic blended score stays in the research record. A research candidate retains its failed gate, has a null Shadow score and rank, and carries no execution authority. The C V3 entry minimum remains 65.
+
+### December 2026 historical eligibility
+
+The December 8–10 review exports provide 15 scheduled Top 5 observations per day. The table applies the research candidate rules to recorded evidence and selects at most one candidate per scan.
+
+| KST date | C V3 unavailable | Below 60 | Standard gate passed | Research eligible | Selected | Skipped by daily cap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| December 8 | 11 | 3 | 0 | 1 | 1 | 0 |
+| December 9 | 9 | 2 | 0 | 4 | 3 | 0 |
+| December 10 | 9 | 3 | 0 | 3 | 2 | 0 |
+
+The 29 unavailable scores had 24 historical warm-up failures and five current-session candle failures as their primary reasons. The eight research-eligible candidates had sufficient recorded critical input evidence. Two ranked below another eligible candidate in the same scan. The exports cannot establish whether prospective dispatch would have had live capacity, budget or enough time before the deadline. Six selections therefore represent a maximum of six additional requests in these scans. The broader baseline recorded 16 C V3 scores from 65 observations and zero Sol requests.

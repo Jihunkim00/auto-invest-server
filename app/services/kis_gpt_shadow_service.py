@@ -1099,11 +1099,14 @@ class KisGptShadowWorker:
             return
         try:
             scores = self._request_v2(snapshot, schedule, result, prompt, sessions, deadline, research_key=key)
-            research.update(status="completed", reason=None, scores=scores)
+            blended, _ = shadow_final_decision(result["reversal_score_c_v3"], scores["gpt_buy_score_v2"])
+            research.update(status="completed", reason=None, scores=scores, diagnostic_blended_score=blended)
         except (TimeoutError, APITimeoutError):
             research.update(status="timeout", reason="shadow_deadline_exceeded")
         except ShadowRequestError as exc:
-            research.update(status="skipped", reason=str(exc))
+            reason = str(exc)
+            status = "timeout" if reason == "openai_v2_request_timeout" else "skipped"
+            research.update(status=status, reason=reason)
         except Exception as exc:
             research.update(status="failed", reason=type(exc).__name__)
         research["request_count"] = result["performance"]["openai_request_count"]
@@ -1198,6 +1201,12 @@ class KisGptShadowWorker:
             if deadline is not None and time.perf_counter() >= deadline:
                 db.rollback()
                 for result in results:
+                    research = result.get("gpt_v2_research")
+                    if research and research["status"] == "completed":
+                        research.update(status="timeout", reason="shadow_persistence_deadline_exceeded")
+                        research.pop("scores", None)
+                        research.pop("diagnostic_blended_score", None)
+                        result["performance"]["shadow_timeout_count"] = 1
                     if result.get("gpt_buy_score_v2") is not None or result.get("gpt_v2_status") == "completed":
                         result.update(gpt_v2_status="timeout", failure_reason="shadow_persistence_deadline_exceeded",
                                       primary_failure_reason="shadow_persistence_deadline_exceeded",

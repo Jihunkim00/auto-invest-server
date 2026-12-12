@@ -24,7 +24,7 @@ from statistics import fmean, median
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Float, MetaData, Table, create_engine, inspect, literal, select
+from sqlalchemy import Float, MetaData, Table, create_engine, func, inspect, literal, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -217,9 +217,9 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
     include_v2 = "kis_gpt_shadow_observations" in tables
     include_usage = "kis_gpt_shadow_requests" in tables
     usage_columns = ("gpt_v1_usage_json", "gpt_v2_usage_json", "gpt_v2_model_comparison_json",
-                     "gpt_v2_research_usage_json") if include_usage else ()
+                     "gpt_v2_research_usage_json", "gpt_v2_research_reservation_day") if include_usage else ()
     v2_columns = ("gpt_v2_export_version", "gpt_v2_status", "gpt_v2_analysis_json",
-                  "gpt_v2_outcome_json", "gpt_v2_v1_performance_json") if include_v2 else ()
+                  "gpt_v2_outcome_json", "gpt_v2_v1_performance_json", "legacy_entry_funnel_pass") if include_v2 else ()
     if include_v2:
         shadow = Table("kis_gpt_shadow_observations", metadata, autoload_with=connection)
         source = source.outerjoin(shadow, shadow.c.observation_key == observation.c.observation_key)
@@ -232,17 +232,21 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
         requests = Table("kis_gpt_shadow_requests", metadata, autoload_with=connection)
         scheduled = requests.alias("gpt_scheduled")
         comparison = requests.alias("gpt_method_comparison")
-        research_usage = select(requests.c.usage_json).where(
+        research = requests.alias("gpt_rejected_research")
+        research_prefix = f"{REJECTED_RESEARCH_POLICY}:"
+        research_key = select(requests.c.request_key).where(
             requests.c.observation_key == observation.c.observation_key,
-            requests.c.request_key.startswith(f"{REJECTED_RESEARCH_POLICY}:"),
+            requests.c.request_key.startswith(research_prefix),
         ).order_by(requests.c.request_key).limit(1).scalar_subquery()
         source = source.outerjoin(scheduled, scheduled.c.request_key == observation.c.observation_key + ":v2")
         source = source.outerjoin(comparison, comparison.c.request_key == observation.c.observation_key + ":method-v1")
+        source = source.outerjoin(research, research.c.request_key == research_key)
         columns.extend((
             scheduled.c.usage_json.label("gpt_v2_usage_json"),
             comparison.c.usage_json.label("comparison_usage"),
             comparison.c.comparison_json.label("comparison_result"),
-            research_usage.label("gpt_v2_research_usage_json"),
+            research.c.usage_json.label("gpt_v2_research_usage_json"),
+            func.substr(research.c.request_key, len(research_prefix) + 1, 10).label("gpt_v2_research_reservation_day"),
         ))
     query = select(*columns).select_from(source).order_by(observation.c.observed_at, observation.c.id)
     if args.trigger_source:
@@ -274,9 +278,8 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
         )
         if args.official_only and not row["official_quality"]:
             continue
-        if args.passed_only and not row["entry_funnel_pass"]:
-            continue
         metadata_payload = _json_object(row.get("intraday_snapshot_metadata_json"))
+        research_only = bool(row.get("gpt_v2_research_reservation_day"))
         if include_v2:
             v2_manifest = metadata_payload.get("gpt_shadow") or {}
             if row.get("gpt_v2_status") is None and v2_manifest:
@@ -294,6 +297,7 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
                 analysis = _json_object(row.get("gpt_v2_analysis_json"))
                 if analysis.get("c_score_version") == C_V3_VERSION:
                     row["gpt_v2_export_version"] = "pr145-v3"
+                    research_only |= (analysis.get("gpt_v2_research") or {}).get("research_eligible") is True
                     for key in v3_columns:
                         value = analysis.get(key)
                         row[key] = json.dumps(value, ensure_ascii=False, allow_nan=False) if isinstance(value, (list, dict)) else value
@@ -304,6 +308,11 @@ def read_rows(connection, args) -> tuple[list[str], list[dict[str, Any]]]:
             performance = metadata_payload.get("gpt_shadow_v1_performance")
             if performance:
                 row["gpt_v2_v1_performance_json"] = json.dumps(performance)
+        if research_only:
+            row["legacy_entry_funnel_pass"] = row["entry_funnel_pass"]
+            row["entry_funnel_pass"] = False
+        if args.passed_only and not row["entry_funnel_pass"]:
+            continue
         if include_usage:
             if metadata_payload.get("gpt_v1_usage"):
                 row["gpt_v1_usage_json"] = json.dumps(metadata_payload["gpt_v1_usage"], allow_nan=False)
@@ -374,7 +383,16 @@ def _usage_stats(records):
 
 def usage_comparisons(rows):
     entries = []
+    reservations = {}
     for row in rows:
+        if day := row.get("gpt_v2_research_reservation_day"):
+            usage = _json_object(row.get("gpt_v2_research_usage_json"))
+            daily = reservations.setdefault(day, {"reservations": 0, "physical_requests": 0,
+                                                  "retries": 0, "unsettled": 0})
+            daily["reservations"] += 1
+            daily["physical_requests"] += usage.get("request_count") or 0
+            daily["retries"] += usage.get("retry_count") or 0
+            daily["unsettled"] += int(not usage)
         for variant, info in (
             ("v1", _json_object(row.get("gpt_v1_usage_json"))),
             ("v2", _json_object(row.get("gpt_v2_usage_json"))),
@@ -408,6 +426,7 @@ def usage_comparisons(rows):
         "schema_version": "pr144-usage-v1",
         "basis": "estimated_api_cost_from_exported_kis_observations",
         "daily_kst": totals(10), "monthly_kst": totals(7),
+        "research_reservations_daily_kst": reservations,
         "experiment_configuration": {key: _usage_stats(values) for key, values in sorted(groups.items())},
     }
 
@@ -619,7 +638,8 @@ def v3_comparisons(rows, evaluation_from):
             "c_v3": _finite(analysis.get("reversal_score_c_v3")),
             "c_v1_plus_gpt_v1": _finite(row.get("a_final_score")) if _finite(row.get("a_gpt_buy_score")) is not None else None,
             "c_v3_plus_gpt_v2": _finite(analysis.get("shadow_final_score")),
-            "legacy_eligible": row.get("entry_funnel_pass") is True,
+            "legacy_eligible": (row.get("legacy_entry_funnel_pass") if row.get("legacy_entry_funnel_pass") is not None
+                                else row.get("entry_funnel_pass")) is True,
             "v3_eligible": analysis.get("c_v3_gate_passed") is True,
             "final_eligible": analysis.get("shadow_eligible") is True,
             "analysis": row.get("gpt_v2_status"),
