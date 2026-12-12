@@ -55,7 +55,9 @@ from app.services.kis_payload_sanitizer import sanitize_kis_payload
 from app.services.profile_universe_service import profile_price_exclusion_reason
 from app.services.quant_signal_service import QuantSignalService
 from app.services.runtime_setting_service import RuntimeSettingService
-from app.services.kis_gpt_shadow_service import ShadowSnapshot, production_gpt_request, schedule_snapshot, shadow_worker
+from app.services.kis_gpt_shadow_service import (
+    SCHEDULED_SCAN_TRIGGERS, ShadowSnapshot, production_gpt_request, schedule_snapshot, shadow_worker,
+)
 from app.services.kis_shadow_quote import shadow_quote
 from app.services.reversal_quant_v3_service import C_SCORE_VERSION
 from app.services.kis_gpt_usage import KST, V1_PROMPT_VERSION, V1_SCORE_VERSION, read_pricing, usage_record
@@ -406,7 +408,8 @@ class KisWatchlistPreviewService:
                     intraday_snapshots_by_symbol, market_context_summary, market_regime_diagnostics(market_regime_context),
                     decision_timestamp, preview_started, a_quant_scan_finished,
                     cutoff=shadow_cutoff, scan_started_at=scan_started_at, freeze_wall=freeze_wall,
-                    data_collection_ms=data_collection_ms, a_ranking_ms=a_ranking_ms,
+                    data_collection_ms=data_collection_ms, a_ranking_ms=a_ranking_ms, trigger_source=trigger_source,
+                    live_capture=live_capture and shadow_cutoff == freeze_wall,
                 )
                 v2_status = "pending" if worker.submit(shared, db.get_bind()) else "skipped_capacity"
             except Exception:
@@ -1089,6 +1092,7 @@ class KisWatchlistPreviewService:
                                    "failed": "shadow_worker_enqueue_failed"}.get(v2_status),
                 "effective_schedule_snapshot": v2_schedule,
                 "a_top_symbols": [item["symbol"] for item in runtime_a_top5],
+                "runtime_a_rank_captured_at": shadow_cutoff.isoformat() if v2_status != "failed" else None,
                 "v2_completion_is_independent": True,
             }
         if record_run and db is not None:
@@ -1115,7 +1119,8 @@ class KisWatchlistPreviewService:
     @staticmethod
     def _gpt_shadow_snapshot(run_key, schedule, candidates, quotes, intraday, market_context,
                              market_regime, decision, started, a_finished, *, cutoff=None,
-                             scan_started_at=None, freeze_wall=None, data_collection_ms=None, a_ranking_ms=None):
+                             scan_started_at=None, freeze_wall=None, data_collection_ms=None, a_ranking_ms=None,
+                             trigger_source=None, live_capture=False):
         cutoff = cutoff or decision
         snapshot_started = time.perf_counter()
         slot = schedule.get("scheduler_slot")
@@ -1151,6 +1156,9 @@ class KisWatchlistPreviewService:
         frozen_at = time.perf_counter()
         content = json.dumps({
             "schedule": schedule, "candidates": frozen_candidates, "market_context": market_context,
+            "trigger_source": trigger_source, "live_capture": live_capture,
+            "runtime_a_rank_source": "scheduled_runtime_top_five"
+            if trigger_source in SCHEDULED_SCAN_TRIGGERS and scheduled_slot else "runtime_top_five",
             "market_regime": market_regime,
             "timing": {"scheduled_slot_at": scheduled_slot.isoformat() if scheduled_slot else None,
                        "scan_started_at": scan_started_at.isoformat() if scan_started_at else None,

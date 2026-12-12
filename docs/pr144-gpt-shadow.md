@@ -27,7 +27,7 @@ At the supplied historical token counts of 1,736 input and 1,556 output, an unca
 
 The additive `kis_gpt_shadow_requests` table links request usage and optional controlled comparisons to the existing observation key. V1 usage is attached to the existing quant observation metadata. Exports append optional `gpt_v1_usage_json`, `gpt_v2_usage_json`, and `gpt_v2_model_comparison_json` on the current schema. `--usage-summary path.json` rolls up the exported cohort by request day/month in KST and records cost/latency sample sizes. The standalone analyzer can read these columns by name and parse the nested JSON. [JSON fixture](../app/tests/fixtures/pr144_gpt_usage_export.json) · [CSV fixture](../app/tests/fixtures/pr144_gpt_usage_export.csv)
 
-The scheduled run requests only the V1 baseline and configured V2. An operator can select one retained observation with `python -m app.scripts.compare_kis_gpt_models --database <sqlite> --observation-key <key> --run-billable-comparison`. The command replays the stored V2 prompt with the model and reasoning recorded by its legacy V1 counterpart. The export compares legacy versus V2 method at the same model/effort, and compares both models with the same V2 prompt. The second comparison measures the combination of model and reasoning effort. Matched outcomes require compatible point-in-time evidence and leave absent samples unscored.
+By default, the scheduled run requests the V1 baseline and the configured V2 for gate-passing candidates. An operator can select one retained observation with `python -m app.scripts.compare_kis_gpt_models --database <sqlite> --observation-key <key> --run-billable-comparison`. The command replays the stored V2 prompt with the model and reasoning recorded by its legacy V1 counterpart. The export compares legacy versus V2 method at the same model/effort, and compares both models with the same V2 prompt. The second comparison measures the combination of model and reasoning effort. Matched outcomes require compatible point-in-time evidence and leave absent samples unscored.
 
 The KIS `A_TOP5_C_GPT` Schedule uses legacy C 15m/30m and legacy GPT for production. The shadow worker evaluates the same Pattern A Top 5 with C 10m/30m, 60m trend context and two independent GPT horizon judgments. Shadow records carry no execution authority.
 
@@ -106,3 +106,35 @@ The existing exporter keeps legacy columns and appends five optional columns on 
 See the [JSON fixture](../app/tests/fixtures/pr144_abc_export.json) and [CSV fixture](../app/tests/fixtures/pr144_abc_export.csv). The standalone ABC Analyzer can continue reading existing columns. For PR144 analytics, read the five optional columns by name, parse embedded JSON, and join by `observation_key` or by the pair `run_key` and `symbol`. Keep empty and null scores as missing. Filter strictly matched comparisons using `strict_match_eligible` and require the scores needed by each comparison. Report coverage and separate strategy-specific eligibility, incomplete paths and missed analyses.
 
 Use `--v2-summary path.json --evaluation-from YYYY-MM-DD` to designate a chronological holdout for the four score combinations. Keep the fixed gates for that holdout. The summary includes outcome sample sizes, candidate coverage, market regime and event coverage, and p50/p95 latency. Historical quote and corporate-event availability can limit strict coverage. Controlled fake-response latency tests demonstrate scheduling behavior. Production latency, API usage, costs and predictive performance require subsequent observations.
+
+## C V3 history and rejected-candidate research
+
+The history worker maintains the latest completed session for previously ready symbols and prioritizes 60 contiguous completed 30-minute candles for recent and current runtime Pattern A Top 5 candidates. A normal continuous KRX session supplies 12 candles. Once the minimum work is complete, the worker can expand the cache toward 100. Use `historical_readiness` for contiguous coverage, page progress and recent batch results. The daily request budget covers the shared public-symbol cache. Batch diagnostics report how many symbols with saved runtime Top 5 provenance were ready.
+
+`KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED` defaults to `false`. The following PowerShell commands set the configuration for a future backend launch from that shell.
+
+```powershell
+# Enable c-v3-rejected-research-v1
+$env:KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED = 'true'
+
+# Disable and roll back research activation
+$env:KIS_GPT_SHADOW_REJECTED_RESEARCH_ENABLED = 'false'
+```
+
+Use the approved runtime configuration for an eventual activation. For rollback, set the same variable to `false` in that configuration and apply it in an approved maintenance window. Keep the request ledger so existing reservations, usage and observation history remain available. The workspace configuration uses the disabled default.
+
+Sol may analyze one actual scheduled Top 5 candidate per scan after standard analysis. A candidate needs valid C V3 inputs, 30- and 60-minute horizons, a C V3 score of at least 60, and an existing strategy risk rejection. The worker orders candidates by descending score, runtime A rank, then symbol. The server allows up to three research reservations per KST trading day across accounts. That means zero to three extra physical requests per trading day and zero automatic retries. A configured `OPENAI_V2_MONTHLY_BUDGET_USD` applies to the shared V2 ledger, including research. Its default is unset. The ledger retains the estimated reservation when dispatch or billing is uncertain.
+
+Research scores, the diagnostic blended score and selection status appear in `gpt_v2_research`. The ABC export includes `gpt_v2_research_reservation_day` and `gpt_v2_research_usage_json`. The usage summary reports logical reservations, confirmed physical requests, retries and unsettled reservations separately for the exported cohort. An unsettled reservation leaves physical dispatch unknown. The research export excludes these candidates from the passed entry funnel and preserves their legacy calculation in `legacy_entry_funnel_pass`. The diagnostic blended score stays in the research record. A research candidate retains its failed gate, has a null Shadow score and rank, and carries no execution authority. The C V3 entry minimum remains 65.
+
+### December 2026 historical eligibility
+
+The December 8–10 review exports provide 15 scheduled Top 5 observations per day. The table applies the research candidate rules to recorded evidence and selects at most one candidate per scan.
+
+| KST date | C V3 unavailable | Below 60 | Standard gate passed | Research eligible | Selected | Skipped by daily cap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| December 8 | 11 | 3 | 0 | 1 | 1 | 0 |
+| December 9 | 9 | 2 | 0 | 4 | 3 | 0 |
+| December 10 | 9 | 3 | 0 | 3 | 2 | 0 |
+
+The 29 unavailable scores had 24 historical warm-up failures and five current-session candle failures as their primary reasons. The eight research-eligible candidates had sufficient recorded critical input evidence. Two ranked below another eligible candidate in the same scan. The exports cannot establish whether prospective dispatch would have had live capacity, budget or enough time before the deadline. Six selections therefore represent a maximum of six additional requests in these scans. The broader baseline recorded 16 C V3 scores from 65 observations and zero Sol requests.

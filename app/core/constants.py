@@ -15,6 +15,8 @@ AI_WEIGHT = 0.25
 A_TOP5_C_MIN_SCORE = 65.0
 A_TOP5_GPT_MIN_BUY_SCORE = 60.0
 
+REJECTED_RESEARCH_POLICY = "c-v3-rejected-research-v1"
+
 # Candidate thresholds (legacy defaults retained for compatibility)
 BUY_QUANT_MIN = 60.0
 BUY_AI_MIN = 55.0

@@ -58,7 +58,7 @@ def c_v3_fields(*reasons):
         **dict.fromkeys(("reversal_score_c_v3", "downtrend_continuation_risk_c_v3", "chase_risk_c_v3",
                          "stop_loss_fit_score_c_v3", "confidence_c_v3", "c_v3_components")),
         "reversal_stage_c_v3": "insufficient_data", "data_quality_c_v3": "unavailable",
-        "c_v3_gate_passed": False, "c_v3_block_reasons": list(reasons),
+        "c_v3_gate_passed": False, "c_v3_block_reasons": list(reasons), "c_v3_risk_gate_failures": [],
     }
 
 
@@ -456,6 +456,7 @@ class ReversalQuantV3Service:
             "stop_loss_fit_score_c_v3": round(risk["score"], 2), "reversal_stage_c_v3": stage,
             "data_quality_c_v3": "partial" if missing else "complete", "confidence_c_v3": confidence,
             "c_v3_gate_passed": not reasons, "c_v3_block_reasons": reasons, "c_v3_missing_optional": missing,
+            "c_v3_risk_gate_failures": [reason for reason in reasons if reason != "c_v3_score_below_65"],
             "c_v3_coverage": coverage, "c_v3_structure": {**structure, "support_distance_atr": support_distance,
                                                         "extension_atr": extension},
             "c_v3_vwap": vwap, "c_v3_risk_fit": risk, "c_v3_buying_pressure": pressure,

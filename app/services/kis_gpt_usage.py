@@ -13,11 +13,13 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError
 from sqlalchemy import func, select, text
 
 from app.config import get_settings
+from app.core.constants import REJECTED_RESEARCH_POLICY
 from app.db.models import KisGptShadowRequest
 
 KST = ZoneInfo("Asia/Seoul")
 V1_PROMPT_VERSION = "kis-preview-daily-v1"
 V1_SCORE_VERSION = "kis-legacy-gpt-v1"
+REJECTED_RESEARCH_DAILY_LIMIT = 3
 EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 CATALOG_EFFORTS = {
     "gpt-6.2-sol": frozenset({"low", "medium", "high", "xhigh", "max"}),
@@ -156,12 +158,15 @@ def public_model_configuration(settings):
     }
 
 
-def reserve_request(sessions, *, key, observation_key, profile_id, month, estimate, limit):
+def reserve_request(sessions, *, key, observation_key, profile_id, month, estimate, limit, research_day=None):
     table = KisGptShadowRequest
+    daily_prefix = f"{REJECTED_RESEARCH_POLICY}:{research_day}:" if research_day is not None else None
+    if daily_prefix and not key.startswith(daily_prefix):
+        raise ShadowRequestError("rejected_research_invalid_scan_key")
     with sessions() as db:
-        if limit is not None:
-            if estimate is None:
-                raise ShadowRequestError("shadow_budget_pricing_unavailable")
+        if limit is not None and estimate is None:
+            raise ShadowRequestError("shadow_budget_pricing_unavailable")
+        if limit is not None or research_day is not None:
             if db.get_bind().dialect.name != "sqlite":
                 raise ShadowRequestError("shadow_budget_storage_unsupported")
             # Serialize check + reservation across processes. No API call is
@@ -169,6 +174,14 @@ def reserve_request(sessions, *, key, observation_key, profile_id, month, estima
             db.execute(text("BEGIN IMMEDIATE"))
         if db.get(table, key) is not None:
             raise ShadowRequestError("shadow_request_already_recorded")
+        if research_day is not None:
+            research = table.request_key.startswith(f"{REJECTED_RESEARCH_POLICY}:")
+            if db.scalar(select(table.request_key).where(
+                    research, table.observation_key == observation_key).limit(1)) is not None:
+                raise ShadowRequestError("shadow_request_already_recorded")
+            daily = table.request_key.startswith(daily_prefix)
+            if db.scalar(select(func.count()).select_from(table).where(daily)) >= REJECTED_RESEARCH_DAILY_LIMIT:
+                raise ShadowRequestError("rejected_research_daily_limit")
         if limit is not None:
             spend = db.scalar(select(func.coalesce(func.sum(func.coalesce(
                 table.estimated_usd, table.reserved_usd,

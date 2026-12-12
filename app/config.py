@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     kis_gpt_shadow_workers: int = 2
     kis_gpt_shadow_queue_size: int = 2
     kis_gpt_shadow_deadline_seconds: float = 60.0
+    kis_gpt_shadow_rejected_research_enabled: bool = False
     kis_gpt_shadow_openai_concurrency: int = 1
     kis_gpt_shadow_kis_concurrency: int = 1
     kis_gpt_shadow_calendar_ttl_seconds: int = 21600

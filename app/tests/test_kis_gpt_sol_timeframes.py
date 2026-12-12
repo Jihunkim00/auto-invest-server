@@ -201,6 +201,40 @@ def test_model_failure_is_explicit_and_budget_admission_is_atomic(sessions):
         assert sorted(pool.map(reserve, ("a", "b"))) == ["admitted", "shadow_budget_exceeded"]
 
 
+def test_research_reservations_serialize_accounts_and_keep_uncertain_requests(sessions):
+    from app.core.constants import REJECTED_RESEARCH_POLICY
+    from app.services.kis_gpt_usage import settle_request
+
+    day = "2026-12-09"
+
+    def reserve(account, observation=None, *, slot="1110", limit=None, trade_day=day):
+        key = f"{REJECTED_RESEARCH_POLICY}:{trade_day}:{account}:{slot}"
+        try:
+            reserve_request(sessions, key=key, observation_key=observation or f"run:{account}",
+                            profile_id=account, month=trade_day[:7], estimate=.02, limit=limit,
+                            research_day=trade_day)
+        except ShadowRequestError as exc:
+            return str(exc)
+        return "admitted"
+
+    assert reserve(1) == "admitted"
+    key = f"{REJECTED_RESEARCH_POLICY}:{day}:1:1110"
+    settle_request(sessions, key, {"status": "openai_v2_connection_unavailable", "request_count": 1,
+                                  "retry_count": 0, "estimated_cost_usd": None})
+    with sessions() as restarted:
+        row = restarted.get(KisGptShadowRequest, key)
+        assert row.reserved_usd == .02 and row.estimated_usd is None
+        assert json.loads(row.usage_json)["request_count"] == 1
+    assert reserve(1, "fresh-run:1") == "shadow_request_already_recorded"
+    assert reserve(2, "run:1", slot="1120") == "shadow_request_already_recorded"
+    assert reserve(2, limit=.03) == "shadow_budget_exceeded"
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(reserve, range(2, 7)))
+    assert results.count("admitted") == 2
+    assert results.count("rejected_research_daily_limit") == 3
+    assert reserve(7, trade_day="2026-12-10") == "admitted"
+
+
 def test_late_provider_response_keeps_usage_and_cannot_complete_analysis(sessions, monkeypatch):
     elapsed = 10.0
     monkeypatch.setattr(kis_gpt_shadow_service, "time", SimpleNamespace(perf_counter=lambda: elapsed))

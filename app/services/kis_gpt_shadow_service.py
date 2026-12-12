@@ -15,7 +15,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import sessionmaker
 
-from app.core.constants import AI_WEIGHT, QUANT_WEIGHT
+from app.core.constants import AI_WEIGHT, QUANT_WEIGHT, REJECTED_RESEARCH_POLICY
 from app.db.models import AutomationSchedulerSlot, KisGptShadowObservation, KisGptShadowRequest, QuantABObservation
 from app.schemas.kis_gpt_shadow import KisGptAnalysisSettings
 from app.services.kis_corporate_event_service import corporate_context
@@ -41,6 +41,8 @@ SCORE_VERSION = "stop-loss-aware-v2.1"
 LEGACY_PROMPT_VERSION = "stop-loss-aware-ko-v2.1"
 PROMPT_VERSION = "stop-loss-aware-ko-v2.2-c-v3"
 V2_EXPERIMENT = "shadow_configured_v2"
+SCHEDULED_SCAN_TRIGGERS = ("automation_scheduler", "user_scheduler")
+REJECTED_RESEARCH_MIN_SCORE = 60
 METHOD_EXPERIMENT = "shadow_v2_prompt_v1_model_v1"
 MAX_OUTPUT_TOKENS = 3072
 MAX_INPUT_BYTES = 24000
@@ -243,8 +245,10 @@ class StopLossGptAdvisor:
         self.prompt_version = prompt_version
 
     def analyze(self, evidence, timeout, *, sessions=None, request_key=None, observation_key=None,
-                profile_id=None, comparison=False, on_request_start=None):
+                profile_id=None, comparison=False, on_request_start=None, research_day=None, deadline_at=None):
         deadline = time.perf_counter() + timeout
+        if deadline_at is not None:
+            deadline = min(deadline, deadline_at)
         validate_v2_model(self.model, self.effort)
         if not self.settings.openai_api_key:
             raise ShadowRequestError("openai_not_configured")
@@ -257,9 +261,12 @@ class StopLossGptAdvisor:
             raise ShadowRequestError("openai_v2_input_too_large")
         estimate = token_cost(self.pricing, self.model, input_bytes + 1024, 0, MAX_OUTPUT_TOKENS)
         requested_at = datetime.now(KST)
+        if research_day is not None and requested_at.date().isoformat() != research_day:
+            raise ShadowRequestError("rejected_research_outside_trading_day")
         if sessions is not None:
             reserve_request(sessions, key=request_key, observation_key=observation_key, profile_id=profile_id,
-                            month=requested_at.strftime("%Y-%m"), estimate=estimate, limit=limit)
+                            month=requested_at.strftime("%Y-%m"), estimate=estimate, limit=limit,
+                            research_day=research_day)
         started = None
         response = None
         scores = None
@@ -271,9 +278,9 @@ class StopLossGptAdvisor:
                 terminal = "openai_v2_request_timeout"
                 raise TimeoutError
             with self.client_factory(api_key=self.settings.openai_api_key, max_retries=0, timeout=remaining) as client:
-                started = time.perf_counter()
                 if on_request_start is not None:
                     on_request_start()
+                started = time.perf_counter()
                 response = client.responses.create(
                     model=self.model, reasoning={"effort": self.effort}, instructions=instructions,
                     input=prompt, text={"format": JUDGMENT_FORMAT}, service_tier="default",
@@ -356,6 +363,12 @@ def _base(snapshot, schedule, item, settings):
         "gpt_v2_reasoning_effort": settings.openai_v2_reasoning_effort if settings.openai_v2_reasoning_effort in EFFORTS else None,
         "gpt_v2_experiment": V2_EXPERIMENT,
         "gpt_v2_usage": None, "analysis_horizons": schedule["analysis_horizons"],
+        "gpt_v2_research": {
+            "policy": REJECTED_RESEARCH_POLICY,
+            "status": "ineligible" if settings.kis_gpt_shadow_rejected_research_enabled else "disabled",
+            "reason": "critical_data_unavailable" if settings.kis_gpt_shadow_rejected_research_enabled else "policy_disabled",
+            "data_eligible": False, "research_eligible": False, "selected": False, "request_count": 0,
+        },
     }
 
 
@@ -382,6 +395,7 @@ class KisGptShadowWorker:
         self.current_minutes = {}
         self.disclosures = {}
         self._premarket_day = None
+        self._current_history = {}
         self.history = KisReversalHistoryCache(history_path, daily_budget=settings.kis_gpt_shadow_history_daily_requests)
 
     def close(self):
@@ -427,38 +441,81 @@ class KisGptShadowWorker:
         self._done(snapshot.run_key)
         if self.closed:
             return
-        items = json.loads(snapshot.payload_json)["candidates"]
-        symbols = tuple(item["symbol"] for item in items[:5])
-        self._submit_bounded(self.prefetch, self.prefetch_capacity,
-                             partial(self._warm_history, sessions, symbols, snapshot.decision.date()))
+        shared = json.loads(snapshot.payload_json)
+        symbols = tuple(item["symbol"] for item in shared["candidates"][:5])
+        day = snapshot.decision.date()
+        if shared.get("runtime_a_rank_source") == "scheduled_runtime_top_five":
+            with self.lock:
+                self._current_history = {symbol: at for symbol, at in self._current_history.items()
+                                         if at.date() == day and symbol not in symbols}
+                self._current_history.update(dict.fromkeys(reversed(symbols), snapshot.decision))
+                self._current_history = dict(list(self._current_history.items())[-15:])
+            symbols = ()
+        task = self._submit_bounded(self.prefetch, self.prefetch_capacity,
+                                    partial(self._warm_history, sessions, symbols, day, exclude=snapshot.run_key))
+        if task is None:
+            logger.info("C V3 history warm-up deferred trading_date=%s reason=prefetch_worker_busy", day)
 
-    def _warm_history(self, sessions, symbols, day):
+    def _warm_history(self, sessions, symbols, day, *, cutoff=None, exclude=None):
         try:
             market = self.market_data_factory(self.settings, sessions, self.kis_capacity)
-            self._prepare_history(market, sessions, symbols, day)
+            self._prepare_history(market, sessions, symbols, day, cutoff=cutoff, exclude=exclude)
         except Exception as exc:
             logger.warning("C V3 history warm-up failed error_type=%s", type(exc).__name__)
 
     @staticmethod
-    def _prior_top_five(sessions, day):
-        # Quant ABC records actual A rankings from scheduled runs. Only the
-        # public symbols are reused. Account-specific evidence stays scoped.
+    def _prior_top_five(sessions, cutoff, *, exclude=None):
+        # The runtime list was frozen before C filtering. The numeric ABC rank
+        # is usable only as explicitly labeled fallback when that list is absent.
         row = QuantABObservation
-        start = datetime.combine(day, wall_time.min, tzinfo=KST)
         actual = and_(row.provider == "kis", row.market == "KR", row.authoritative_variant == "A",
-                      row.trigger_source.in_(("automation_scheduler", "user_scheduler")),
-                      row.a_rank.between(1, 5), row.observed_at < start, row.observed_at >= start - timedelta(days=7))
-        latest = select(row.run_key).where(actual).order_by(row.observed_at.desc(), row.id.desc()).limit(1)
+                      row.trigger_source.in_(SCHEDULED_SCAN_TRIGGERS),
+                      row.observed_at < cutoff, row.observed_at >= cutoff - timedelta(days=7),
+                      row.created_at <= cutoff.astimezone(UTC))
+        if exclude:
+            actual = and_(actual, row.run_key != exclude)
+        metadata = row.intraday_snapshot_metadata_json
+        order = (row.observed_at.desc(), row.id.desc())
+        ranked = {}
+        runs = set()
         with sessions() as db:
-            return tuple(db.scalars(select(row.symbol).where(actual, row.run_key == latest.scalar_subquery())
-                                    .order_by(row.a_rank).limit(5)))
+            for run, raw in db.execute(select(row.run_key, metadata).where(
+                    actual, metadata.contains('"a_top_symbols"')).order_by(*order).limit(60)):
+                if run in runs:
+                    continue
+                try:
+                    saved = json.loads(raw).get("gpt_shadow") or {}
+                    ordered = saved.get("a_top_symbols")
+                    if (not isinstance(ordered, list) or not 1 <= len(ordered) <= 5
+                            or any(not isinstance(symbol, str) or not symbol.isascii()
+                                   or not symbol.isdecimal() or len(symbol) != 6 for symbol in ordered)):
+                        continue
+                    captured = timestamp(saved.get("runtime_a_rank_captured_at"))
+                    if captured and captured >= cutoff:
+                        continue
+                except (AttributeError, ValueError, TypeError):
+                    continue
+                runs.add(run)
+                for symbol in ordered:
+                    ranked.setdefault(symbol, None)
+                if len(runs) >= 3:
+                    break
+            if ranked:
+                return tuple(ranked), ()
+            fallback = and_(actual, row.a_rank.between(1, 5))
+            latest = select(row.run_key).where(fallback).order_by(*order).limit(1)
+            return (), tuple(db.scalars(select(row.symbol).where(
+                fallback, row.run_key == latest.scalar_subquery()).order_by(row.a_rank, row.symbol).limit(5)))
 
-    def _prepare_history(self, market, sessions, symbols, day):
-        priority = self._prior_top_five(sessions, day)
-        calls = self.history.warm(market, symbols, day, closed=lambda: self.closed, priority=priority)
-        if calls:
-            logger.info("C V3 history warm-up trading_date=%s symbol_count=%s kis_request_count=%s",
-                        day, len(set(symbols) | set(priority)), calls)
+    def _prepare_history(self, market, sessions, symbols, day, *, cutoff=None, exclude=None):
+        cutoff = cutoff or min(datetime.now(KST), datetime.combine(day + timedelta(days=1), wall_time.min, KST))
+        priority, fallback = self._prior_top_five(sessions, cutoff, exclude=exclude)
+        with self.lock:
+            current = tuple(symbol for symbol, at in reversed(self._current_history.items())
+                            if at.date() == day and at <= cutoff)
+        # Pass only symbol IDs into the shared public history cache.
+        self.history.warm(market, (*symbols, *fallback), day, closed=lambda: self.closed,
+                          priority=priority, current=current)
 
     def prefetch_premarket(self, now, sessions):
         if self.closed or not self.settings.kis_enabled or not 8 <= now.hour < 9 or now.weekday() >= 5:
@@ -467,15 +524,14 @@ class KisGptShadowWorker:
         with self.lock:
             if self._premarket_day == day:
                 return
-            task = self._submit_bounded(self.prefetch, self.prefetch_capacity,
-                                        partial(self._premarket, sessions, day))
+            task = self._submit_bounded(self.prefetch, self.prefetch_capacity, partial(self._premarket, sessions, now))
             if task is not None:
                 self._premarket_day = day
 
-    def _premarket(self, sessions, day):
+    def _premarket(self, sessions, now):
         try:
-            if MarketCalendarService().is_trading_day("KR", day):
-                self._warm_history(sessions, (), day)
+            if MarketCalendarService().is_trading_day("KR", now):
+                self._warm_history(sessions, (), now.date(), cutoff=now)
         except Exception as exc:
             logger.warning("C V3 premarket history failed error_type=%s", type(exc).__name__)
 
@@ -568,7 +624,9 @@ class KisGptShadowWorker:
         for item, result in zip(shared["candidates"], results):
             result.update({key: item.get(key) for key in QUOTE_PROVENANCE})
             result.update(shared.get("timing", {}), shadow_analysis_started_at=run_started_at,
-                          price_captured_at=item.get("captured_at"))
+                          price_captured_at=item.get("captured_at"),
+                          runtime_a_rank=item["a_rank"] if shared.get("runtime_a_rank_source") else None,
+                          runtime_a_rank_source=shared.get("runtime_a_rank_source") or "unavailable")
         shared["performance"]["shadow_queue_wait_ms"] = round((run_started - snapshot.frozen_at) * 1000, 2)
         try:
             self._persist(session_factory, snapshot, schedule, results, pending=True)
@@ -577,6 +635,7 @@ class KisGptShadowWorker:
         try:
             market = self.market_data_factory(self.settings, session_factory, self.kis_capacity)
             mapping = load_sector_mapping(self.settings.kis_gpt_shadow_master_dir, snapshot.decision)
+            research = []
             for item, result in zip(shared["candidates"], results):
                 try:
                     item["sector_code"], item["broad_index_code"], master_name = mapping.get(
@@ -584,14 +643,17 @@ class KisGptShadowWorker:
                     )
                     if master_name and not item.get("name"):
                         item.update(name=master_name, name_source="kis_stock_master")
-                    self._candidate(snapshot, shared, item, result, session_factory, market, deadline)
+                    nomination = self._candidate(snapshot, shared, item, result, session_factory, market, deadline)
+                    if nomination:
+                        research.append((result, *nomination))
                 except (TimeoutError, APITimeoutError):
                     result.update(gpt_v2_status="timeout", failure_reason="shadow_deadline_exceeded")
                     result.setdefault("performance", _metrics())["shadow_timeout_count"] = 1
                 except ShadowRequestError as exc:
                     reason = str(exc)
                     status = "unavailable"
-                    if reason in {"shadow_budget_exceeded", "shadow_request_already_recorded", "openai_v2_capacity_or_quota"}:
+                    if reason in {"shadow_budget_exceeded", "shadow_request_already_recorded",
+                                  "openai_v2_capacity_or_quota", "openai_lane_busy"}:
                         status = "skipped_capacity"
                     elif reason == "openai_v2_request_timeout":
                         status = "timeout"
@@ -607,6 +669,8 @@ class KisGptShadowWorker:
                 result["duration_ms"] = round((time.perf_counter() - snapshot.frozen_at) * 1000, 2)
                 metrics = result.setdefault("performance", _metrics())
                 metrics["v2_decision_ready_ms"] = round((time.perf_counter() - snapshot.started) * 1000, 2)
+            if research:
+                self._run_rejected_research(snapshot, schedule, results, research, session_factory, deadline)
             ranked = sorted(
                 (row for row in results if row["shadow_eligible"] is True),
                 key=lambda row: (-row["final_score_v2"], row["a_rank"]),
@@ -926,21 +990,21 @@ class KisGptShadowWorker:
                 and (shared.get("timing", {}).get("production_decision_at") or decision.isoformat()) == decision.isoformat()
                 and entry == number(item["price"]) and observed_sl is not None and observed_tp is not None,
         )
+        research_key = None
         if not c["c_v3_gate_passed"]:
             result.update(gpt_v2_status="unavailable" if c["reversal_score_c_v3"] is None else "skipped_c_gate",
                           failure_reason=next(iter(c["c_v3_block_reasons"]), None), shadow_eligible=False)
-            return
+            causal_inputs = (daily_received is not None and item.get("daily_observed") is True
+                             and item.get("minute_observed") is True
+                             and all(timestamp(row.get("available_at")) or minute_received for row in raw_minute))
+            research_key = self._rejected_research_key(snapshot, shared, result, bool(causal_inputs))
+            if research_key is None:
+                return
+        else:
+            result["gpt_v2_research"].update(status="standard_path", reason="c_v3_gates_passed", data_eligible=True)
         if not available_horizons:
             result.update(gpt_v2_status="unavailable", failure_reason="session_truncated", shadow_eligible=False)
             return
-        remaining = deadline - time.perf_counter()
-        if remaining <= 0:
-            raise TimeoutError
-        if not self.advisor and not self.settings.openai_api_key:
-            result.update(gpt_v2_status="unavailable", failure_reason="openai_not_configured")
-            return
-        gpt_started = time.perf_counter()
-        advisor = self.advisor or StopLossGptAdvisor(self.settings)
         event_prompt = {
             **contexts["corporate_event_context"],
             "verified_events": contexts["corporate_event_context"]["verified_events"][:8],
@@ -972,32 +1036,13 @@ class KisGptShadowWorker:
             "market_regime": shared["market_regime"], "data_quality": result["data_quality"],
             "missing_inputs": missing,
         }
+        if research_key:
+            prompt["research_context"] = {
+                "policy": REJECTED_RESEARCH_POLICY, "failed_entry_gates": c["c_v3_block_reasons"],
+            }
+            return prompt, research_key
         result["gpt_v2_prompt_input"] = prompt
-        observation_key = f"{snapshot.run_key}:{symbol}"
-        request_started = threading.Event()
-        request_kwargs = dict(sessions=session_factory, request_key=f"{observation_key}:v2",
-                              observation_key=observation_key, profile_id=schedule["profile_id"],
-                              on_request_start=request_started.set) if self.advisor is None else {}
-        with _openai_activity:
-            idle = _openai_activity.wait_for(lambda: not _production_gpt_inflight, min(2.0, remaining))
-            remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                raise TimeoutError
-            task = self._submit_bounded(
-                self.gpt, self.gpt_capacity,
-                partial(advisor.analyze, prompt, remaining, **request_kwargs),
-            ) if idle else None
-        if task is None:
-            performance["shadow_capacity_skip_count"] = 1
-            result.update(gpt_v2_status="skipped_capacity", failure_reason="openai_lane_busy")
-            return
-        try:
-            scores = task.result(timeout=max(0, deadline - time.perf_counter()))
-        finally:
-            performance["openai_request_count"] = int(self.advisor is not None or request_started.is_set())
-            performance["gpt_v2_ms"] = round((time.perf_counter() - gpt_started) * 1000, 2)
-        if time.perf_counter() > deadline:
-            raise TimeoutError
+        scores = self._request_v2(snapshot, schedule, result, prompt, session_factory, deadline)
         score = scores["gpt_buy_score_v2"]
         if len(available_horizons) < 2:
             scores.update(gpt_buy_score_v2=None, gpt_buy_score_long=None, gpt_v2_component_scores_long=None)
@@ -1007,6 +1052,122 @@ class KisGptShadowWorker:
         result.update(**scores, final_score_v2=final, shadow_final_score=final,
                       shadow_eligible=rejection is None, failure_reason=rejection,
                       gpt_v2_status="partial" if missing else "completed")
+
+    def _rejected_research_key(self, snapshot, shared, result, causal_inputs):
+        research = result["gpt_v2_research"]
+        score = number(result["reversal_score_c_v3"])
+        horizons = result["analysis_horizons"]
+        research["data_eligible"] = (
+            causal_inputs and score is not None and 0 <= score <= 100
+            and result["data_quality_c_v3"] in {"complete", "partial"}
+            and result["historical_30m_count"] >= MIN_HISTORY
+            and {(name, info.get("minutes")) for name, info in horizons.items()
+                 if info.get("status") == "available"} == {("short", 30), ("long", 60)}
+        )
+        if not self.settings.kis_gpt_shadow_rejected_research_enabled or not research["data_eligible"]:
+            return None
+        slot = timestamp(shared.get("timing", {}).get("scheduled_slot_at"))
+        owner = shared["schedule"]["owner_user_id"]
+        trigger = shared.get("trigger_source")
+        if (shared.get("live_capture") is not True or trigger not in SCHEDULED_SCAN_TRIGGERS
+                or result["runtime_a_rank_source"] != "scheduled_runtime_top_five"
+                or not 1 <= (result["runtime_a_rank"] or 0) <= 5
+                or not slot or slot.date() != snapshot.decision.date() or slot > snapshot.decision
+                or (trigger == "user_scheduler" and owner is None)):
+            research["reason"] = "scheduled_runtime_top_five_unavailable"
+        elif score < REJECTED_RESEARCH_MIN_SCORE:
+            research["reason"] = "below_research_score_minimum"
+        elif not result["c_v3_risk_gate_failures"]:
+            research["reason"] = "strategy_risk_rejection_required"
+        else:
+            research.update(status="eligible", reason=None, research_eligible=True)
+            # Canonical scheduler slots are scoped by account and KST time.
+            # The key survives fresh run IDs on a replay of the same slot.
+            account = owner if trigger == "user_scheduler" else "admin"
+            return f"{REJECTED_RESEARCH_POLICY}:{slot.date()}:{account}:{slot:%H%M}"
+        return None
+
+    def _run_rejected_research(self, snapshot, schedule, results, nominations, sessions, deadline):
+        nominations.sort(key=lambda item: (-item[0]["reversal_score_c_v3"], item[0]["runtime_a_rank"], item[0]["symbol"]))
+        (result, prompt, key), *others = nominations
+        for row, _, _ in others:
+            row["gpt_v2_research"].update(status="not_selected", reason="ranked_below_selected_candidate")
+        research = result["gpt_v2_research"]
+        research.update(selected=True, selection_reason="highest_c_v3_then_runtime_a_rank_then_symbol")
+        if any(row["c_v3_gate_passed"] and row["gpt_v2_status"] not in {"completed", "partial"} for row in results):
+            research.update(status="deferred", reason="standard_analysis_unfinished")
+            return
+        try:
+            scores = self._request_v2(snapshot, schedule, result, prompt, sessions, deadline, research_key=key)
+            blended, _ = shadow_final_decision(result["reversal_score_c_v3"], scores["gpt_buy_score_v2"])
+            research.update(status="completed", reason=None, scores=scores, diagnostic_blended_score=blended)
+        except (TimeoutError, APITimeoutError):
+            research.update(status="timeout", reason="shadow_deadline_exceeded")
+        except ShadowRequestError as exc:
+            reason = str(exc)
+            status = "timeout" if reason == "openai_v2_request_timeout" else "skipped"
+            research.update(status=status, reason=reason)
+        except Exception as exc:
+            research.update(status="failed", reason=type(exc).__name__)
+        research["request_count"] = result["performance"]["openai_request_count"]
+
+    def _request_v2(self, snapshot, schedule, result, prompt, sessions, deadline, *, research_key=None):
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            raise TimeoutError
+        injected = self.advisor if research_key is None else None
+        if not injected and not self.settings.openai_api_key:
+            raise ShadowRequestError("openai_not_configured")
+        gpt_started = time.perf_counter()
+        experiment = REJECTED_RESEARCH_POLICY if research_key else V2_EXPERIMENT
+        advisor = injected or StopLossGptAdvisor(self.settings, experiment=experiment)
+        observation_key = f"{snapshot.run_key}:{result['symbol']}"
+        request_started = threading.Event()
+        request_kwargs = dict(sessions=sessions, request_key=research_key or f"{observation_key}:v2",
+                              observation_key=observation_key, profile_id=schedule["profile_id"],
+                              on_request_start=request_started.set) if injected is None else {}
+        if research_key:
+            def start_research():
+                with _openai_activity:
+                    self._require_research_capacity(snapshot, deadline)
+                    request_started.set()
+
+            request_kwargs.update(on_request_start=start_research, research_day=snapshot.decision.date().isoformat(),
+                                  deadline_at=deadline)
+        with _openai_activity:
+            if research_key:
+                self._require_research_capacity(snapshot, deadline)
+                idle = True
+            else:
+                idle = _openai_activity.wait_for(lambda: not _production_gpt_inflight, min(2.0, remaining))
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                raise TimeoutError
+            task = self._submit_bounded(
+                self.gpt, self.gpt_capacity,
+                partial(advisor.analyze, prompt, remaining, **request_kwargs),
+            ) if idle else None
+        if task is None:
+            result["performance"]["shadow_capacity_skip_count"] = 1
+            raise ShadowRequestError("openai_lane_busy")
+        try:
+            scores = task.result(timeout=max(0, deadline - time.perf_counter()))
+        finally:
+            result["performance"]["openai_request_count"] = int(injected is not None or request_started.is_set())
+            result["performance"]["research_gpt_v2_ms" if research_key else "gpt_v2_ms"] = round(
+                (time.perf_counter() - gpt_started) * 1000, 2)
+        if time.perf_counter() > deadline:
+            raise TimeoutError
+        return scores
+
+    def _require_research_capacity(self, snapshot, deadline):
+        if self.closed or time.perf_counter() >= deadline:
+            raise TimeoutError
+        if _production_gpt_inflight:
+            raise ShadowRequestError("production_gpt_busy")
+        with self.lock:
+            if any(run != snapshot.run_key for run in self.disclosures):
+                raise ShadowRequestError("standard_shadow_work_pending")
 
     @staticmethod
     def _persist(session_factory, snapshot, schedule, results, *, pending=False, deadline=None):
@@ -1040,6 +1201,12 @@ class KisGptShadowWorker:
             if deadline is not None and time.perf_counter() >= deadline:
                 db.rollback()
                 for result in results:
+                    research = result.get("gpt_v2_research")
+                    if research and research["status"] == "completed":
+                        research.update(status="timeout", reason="shadow_persistence_deadline_exceeded")
+                        research.pop("scores", None)
+                        research.pop("diagnostic_blended_score", None)
+                        result["performance"]["shadow_timeout_count"] = 1
                     if result.get("gpt_buy_score_v2") is not None or result.get("gpt_v2_status") == "completed":
                         result.update(gpt_v2_status="timeout", failure_reason="shadow_persistence_deadline_exceeded",
                                       primary_failure_reason="shadow_persistence_deadline_exceeded",

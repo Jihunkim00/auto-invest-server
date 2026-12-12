@@ -67,23 +67,32 @@ class KisShadowMarketData:
         self.session_factory = session_factory
         self.capacity = capacity
 
-    def _get(self, path, tr_id, params, deadline, *, allow_continuation=False):
+    def _get(self, path, tr_id, params, deadline, *, allow_continuation=False, on_defer=None):
         global _last_shadow_request
+
+        def defer(reason):
+            if on_defer:
+                on_defer(reason)
+            return None, 0
+
         if not (self.settings.kis_enabled and self.settings.kis_base_url):
-            return None, 0
+            return defer("kis_disabled_or_unconfigured")
         if not self.capacity.acquire(blocking=False):
-            return None, 0
+            return defer("kis_worker_capacity")
         try:
             with self.session_factory() as db:
                 token = KisAuthManager(self.settings, db).get_cached_access_token()
             if not token:
-                return None, 0
+                return defer("kis_cached_token_unavailable")
             with _activity_lock:
                 now = time.perf_counter()
                 spacing = max(2.0, 2 * self.settings.kis_read_only_min_interval_seconds)
-                if (_production_inflight or deadline <= now
-                        or now - max(_last_production_request, _last_shadow_request) < spacing):
-                    return None, 0
+                if _production_inflight:
+                    return defer("production_kis_activity")
+                if deadline <= now:
+                    return defer("batch_time_limit")
+                if now - max(_last_production_request, _last_shadow_request) < spacing:
+                    return defer("kis_request_spacing")
                 _last_shadow_request = now
             response = tracked_kis_call(
                 requests.get, str(self.settings.kis_base_url).rstrip("/") + path, account='admin',
@@ -118,15 +127,17 @@ class KisShadowMarketData:
             KIS_INTRADAY_BARS_PATH, KIS_INTRADAY_BARS_TR_ID, normalize_domestic_intraday_bars,
         )
 
+        self.history_defer_reason = None
         if (self.settings.kis_env not in {"live", "real", "prod"} or not re.fullmatch(r"[0-9]{6}", symbol)
                 or trading_date >= datetime.now(KST).date()):
+            self.history_defer_reason = "historical_request_unsupported"
             return None, 0
         payload, count = self._get(KIS_INTRADAY_BARS_PATH, KIS_INTRADAY_BARS_TR_ID, {
             "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol,
             "FID_INPUT_DATE_1": trading_date.strftime("%Y%m%d"),
             "FID_INPUT_HOUR_1": cursor.strftime("%H%M%S"),
             "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "",
-        }, deadline, allow_continuation=True)
+        }, deadline, allow_continuation=True, on_defer=lambda reason: setattr(self, "history_defer_reason", reason))
         if payload is None:
             return None, count
         rows = payload.get("output2")
