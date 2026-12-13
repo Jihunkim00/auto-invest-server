@@ -563,8 +563,8 @@ class _SessionSwitchApi extends _FakeAuthApiClient {
   Future<AutomationStrategyProfileList> fetchUserAutomationProfiles() async =>
       AutomationStrategyProfileList.fromJson({'profiles': []});
   @override
-  Future<UserBrokerAccountSnapshot> getMyBrokerAccountSnapshot(
-          String provider) =>
+  Future<UserBrokerAccountSnapshot> getMyBrokerAccountSnapshot(String provider,
+          {bool loginRefresh = false}) =>
       delayedSnapshot?.future ?? Future.value(_sessionSnapshot());
   @override
   Future<MarketRegime> fetchMarketRegime() async =>
@@ -615,7 +615,8 @@ class _SessionSwitchApi extends _FakeAuthApiClient {
   Future<MarketWatchlist> fetchMarketWatchlist(String market) async =>
       MarketWatchlist.empty(market);
   @override
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async {
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+      {bool loginRefresh = false}) async {
     adminPortfolioReads++;
     return PortfolioSummary.fromJson({'currency': 'KRW', 'cash': 42});
   }

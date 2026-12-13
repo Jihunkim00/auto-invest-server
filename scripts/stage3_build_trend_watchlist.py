@@ -113,6 +113,9 @@ def api_get(
     base_url: str,
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}{path}"
+    account_read = path == "/kis/account/balance"
+    session_token = os.environ.get("STAGE3_ADMIN_SESSION_TOKEN") if account_read else None
+    cookies = {os.environ.get("SESSION_COOKIE_NAME", "auto_invest_session"): session_token} if session_token else None
     last_error: Exception | None = None
 
     for attempt in range(MAX_RETRIES):
@@ -120,6 +123,8 @@ def api_get(
             response = requests.get(
                 url,
                 timeout=REQUEST_TIMEOUT,
+                cookies=cookies,
+                allow_redirects=not account_read,
             )
 
             if response.ok:

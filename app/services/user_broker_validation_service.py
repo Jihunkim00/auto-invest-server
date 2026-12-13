@@ -6,6 +6,9 @@ from typing import Any, Mapping
 
 import requests
 
+from app.brokers.kis_balance_coordination import balance_request_source
+from app.brokers.kis_request_diagnostics import tracked_kis_call
+
 
 KIS_BASE_URLS = {
     "paper": "https://openapivts.koreainvestment.com:29443",
@@ -39,7 +42,8 @@ class UserBrokerValidationService:
     def validate(self, provider: str, credentials: Mapping[str, Any]) -> dict[str, Any]:
         normalized_provider = str(provider or "").strip().lower()
         if normalized_provider == "kis":
-            return self._validate_kis(credentials)
+            with balance_request_source("credential_validation"):
+                return self._validate_kis(credentials)
         if normalized_provider == "alpaca":
             return self._validate_alpaca(credentials)
         raise ValueError("Unsupported broker provider.")
@@ -74,8 +78,9 @@ class UserBrokerValidationService:
         }
 
         try:
-            token_response = self.http_client.post(
-                token_url,
+            token_response = tracked_kis_call(
+                self.http_client.post, token_url, account="unknown", app_key=app_key,
+                environment=environment, sensitive=(app_secret,),
                 data=json.dumps(token_payload),
                 headers=token_headers,
                 timeout=self.timeout_seconds,
@@ -116,8 +121,9 @@ class UserBrokerValidationService:
         }
 
         try:
-            balance_response = self.http_client.get(
-                f"{base_url}{KIS_BALANCE_PATH}",
+            balance_response = tracked_kis_call(
+                self.http_client.get, f"{base_url}{KIS_BALANCE_PATH}", account="unknown", app_key=app_key,
+                environment=environment, sensitive=(account_no,),
                 params=balance_params,
                 headers=balance_headers,
                 timeout=self.timeout_seconds,

@@ -1847,7 +1847,8 @@ class _FakeApiClient extends ApiClient {
   }
 
   @override
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async {
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+      {bool loginRefresh = false}) async {
     krPortfolioCalls += 1;
     if (throwKrPortfolio) {
       throw const ApiRequestException('KIS unavailable');

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.brokers.kis_balance_coordination import (
     current_request_source, invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
-    share_display_balance,
+    invalidate_owner_display, read_display_snapshot, share_display_balance,
 )
 from app.brokers.kis_request_diagnostics import tracked_kis_call
 from app.db.models import User, UserBrokerCredential
@@ -94,12 +94,14 @@ class UserKisTokenManager:
         http_client,
         timeout_seconds: float,
         force_refresh: bool = False,
+        rejected_token: str | None = None,
     ) -> str:
         key = (int(user_id), 'kis', environment, credential_identity)
         lock = self._lock_for(key)
         with lock:
-            cached = None if force_refresh else self._tokens.get(key)
-            if cached is not None and cached.expires_at > _now() + TOKEN_REFRESH_MARGIN:
+            cached = self._tokens.get(key)
+            can_reuse = not force_refresh or (rejected_token is not None and cached and cached.access_token != rejected_token)
+            if can_reuse and cached is not None and cached.expires_at > _now() + TOKEN_REFRESH_MARGIN:
                 return cached.access_token
             token = _issue_kis_token(
                 credentials=credentials,
@@ -148,6 +150,7 @@ def invalidate_user_kis_tokens(user_id: int) -> None:
     '''Invalidate all cached user KIS tokens after credential changes.'''
 
     _USER_KIS_TOKEN_MANAGER.invalidate(user_id=user_id)
+    invalidate_owner_display(user_id)
 
 
 class UserKisReadOnlyClient:
@@ -251,27 +254,21 @@ class UserKisReadOnlyClient:
         token = self._token()
         response = self._send_get(path, tr_id=tr_id, params=params, token=token)
         if _kis_auth_failure(response):
-            self.token_manager.invalidate(
-                user_id=self.user_id,
-                environment=self.environment,
-                credential_identity=self.credential_identity,
-            )
-            token = self._token(force_refresh=True)
+            token = self._token(force_refresh=True, rejected_token=token)
             response = self._send_get(path, tr_id=tr_id, params=params, token=token, token_retry_index=1)
             if _kis_auth_failure(response):
                 raise UserBrokerAuthenticationError('user KIS authentication failed')
         try:
             payload = _require_kis_read_response(response)
         except UserBrokerUnavailableError as exc:
-            if path == KIS_BALANCE_PATH:
-                try:
-                    data = response.json()
-                except ValueError:
-                    data = None
-                exc.details.update(safe_balance_response_fields(data, sensitive=(
-                    self.credentials.get('app_key'), self.credentials.get('app_secret'),
-                    self.credentials.get('account_no'), token,
-                )))
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            exc.details.update(safe_balance_response_fields(data, sensitive=(
+                self.credentials.get('app_key'), self.credentials.get('app_secret'),
+                self.credentials.get('account_no'), token,
+            )))
             raise
         # A partial account read must never be represented as a complete empty
         # account. Keep the existing bounded read policy; do not hide later pages.
@@ -280,7 +277,7 @@ class UserKisReadOnlyClient:
                 details={'error_type': 'incomplete_snapshot'})
         return payload
 
-    def _token(self, *, force_refresh: bool = False) -> str:
+    def _token(self, *, force_refresh: bool = False, rejected_token: str | None = None) -> str:
         try:
             return self.token_manager.get_token(
                 user_id=self.user_id,
@@ -290,6 +287,7 @@ class UserKisReadOnlyClient:
                 http_client=self.http_client,
                 timeout_seconds=self.timeout_seconds,
                 force_refresh=force_refresh,
+                rejected_token=rejected_token,
             )
         except (UserBrokerUnavailableError, UserBrokerAuthenticationError) as exc:
             exc.details['read_operation'] = 'token'
@@ -327,7 +325,8 @@ class UserKisReadOnlyClient:
             try:
                 response = tracked_kis_call(
                     self.http_client.get, url, account=f'user:{self.user_id}', app_key=self.credentials['app_key'],
-                    environment=self.environment, params=params, headers=headers, timeout=self.timeout_seconds
+                    environment=self.environment, params=params, headers=headers, timeout=self.timeout_seconds,
+                    balance_details=details if balance else None,
                 )
             except Exception as exc:
                 details['error_type'] = type(exc).__name__
@@ -494,12 +493,7 @@ class UserKisLiveTradingClient(UserKisReadOnlyClient):
         token = self._token()
         response = self._send_post(path, tr_id=tr_id, payload=payload, token=token)
         if _kis_auth_failure(response):
-            self.token_manager.invalidate(
-                user_id=self.user_id,
-                environment=self.environment,
-                credential_identity=self.credential_identity,
-            )
-            token = self._token(force_refresh=True)
+            token = self._token(force_refresh=True, rejected_token=token)
             response = self._send_post(path, tr_id=tr_id, payload=payload, token=token)
             if _kis_auth_failure(response):
                 raise UserBrokerAuthenticationError('user KIS authentication failed')
@@ -524,8 +518,10 @@ class UserKisLiveTradingClient(UserKisReadOnlyClient):
             'tr_id': tr_id,
         }
         try:
-            return self.http_client.post(
-                url, json=payload, headers=headers, timeout=self.timeout_seconds
+            return tracked_kis_call(
+                self.http_client.post, url, account=f'user:{self.user_id}',
+                app_key=self.credentials['app_key'], environment=self.environment,
+                json=payload, headers=headers, timeout=self.timeout_seconds,
             )
         except Exception as exc:
             raise UserBrokerUnavailableError('user KIS order request failed', details={'error_type': 'http_error'}) from exc
@@ -602,6 +598,8 @@ class UserBrokerAccountService:
         provider: str,
     ) -> dict[str, Any]:
         normalized_provider = self._provider(provider)
+        if user.enabled is False:
+            raise LookupError('broker_account_inactive')
         row = (
             db.query(UserBrokerCredential)
             .filter(
@@ -647,16 +645,29 @@ class UserBrokerAccountService:
                 timeout_seconds=self.timeout_seconds,
             )
 
-        snapshot = client.get_snapshot()
+        metadata = {}
+        if normalized_provider == 'kis' and current_request_source() in {'user_dashboard', 'login_account_refresh'}:
+            from app.services.kis_order_account_scope import kis_client_cache_scope
+
+            snapshot, metadata = read_display_snapshot(
+                kis_client_cache_scope(client), ('account_snapshot', id(self.http_client), self.timeout_seconds),
+                client.get_snapshot,
+            )
+            if snapshot is None:
+                snapshot = {'account': None, 'positions': None, 'open_orders': None}
+        else:
+            snapshot = client.get_snapshot()
+        unavailable = metadata.get('data_status') == 'unavailable'
         snapshot.update({
             'provider': normalized_provider,
             'owner_user_id': int(user.id),
             'market': 'KR' if normalized_provider == 'kis' else 'US',
             'broker_account_id': f'user:{user.id}:{normalized_provider}:{"KR" if normalized_provider == "kis" else "US"}',
             'environment': environment,
-            'connected': True,
-            'connection_status': 'connected',
-            'fetched_at': _now().isoformat(),
+            'connected': not unavailable,
+            'connection_status': 'temporarily_unavailable' if unavailable else 'connected',
+            'fetched_at': metadata.get('last_success_at') if metadata else _now().isoformat(),
+            **metadata,
         })
         if (normalized_provider == 'kis' and getattr(client, 'balance_received_at', None)
                 and current_request_source() == 'user_scheduler'):
@@ -672,6 +683,8 @@ class UserBrokerAccountService:
         return snapshot
 
     def get_kis_read_only_client(self, db: Session, user: User) -> UserKisReadOnlyClient:
+        if user.enabled is False:
+            raise LookupError('broker_account_inactive')
         if user.role == 'admin':
             raise ValueError('regular_user_required')
         row = db.query(UserBrokerCredential).filter_by(user_id=user.id, provider='kis').one_or_none()
@@ -698,6 +711,8 @@ class UserBrokerAccountService:
         user: User,
         provider: str,
     ) -> Any:
+        if user.enabled is False:
+            raise LookupError('broker_account_inactive')
         normalized_provider = self._provider(provider)
         if normalized_provider != 'kis':
             raise ValueError('unsupported_live_trading_provider')
@@ -875,14 +890,23 @@ def _normalize_alpaca_order(row: Any) -> dict[str, Any] | None:
 
 
 def _require_kis_read_response(response) -> dict[str, Any]:
+    from app.brokers.kis_request_coordinator import classify_kis_failure
+
     status = _status_code(response)
     if status in {401, 403}:
         raise UserBrokerAuthenticationError('user KIS authentication failed',
             details={'http_status': status, 'error_type': 'authentication_error'})
     if status >= 400:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        fields = safe_balance_response_fields(payload)
+        failure = classify_kis_failure(status=status, payload=fields, headers=getattr(response, 'headers', None))
         raise UserBrokerUnavailableError(
             'user KIS account request failed',
-            details={'http_status': status, 'error_type': 'http_error'},
+            details={'http_status': status, 'error_type': 'http_error', 'msg_cd': fields.get('msg_cd'),
+                     'retry_after_seconds': failure.retry_after if failure and failure.retry_after else None},
         )
     try:
         payload = response.json()
@@ -975,18 +999,18 @@ def _require_kis_order_response(response) -> dict[str, Any]:
 
 def _kis_auth_failure(value: Any) -> bool:
     status = _status_code(value)
-    if status in {401, 403}:
-        return True
     if not hasattr(value, 'get'):
         try:
             value = value.json()
         except Exception:
-            return False
+            return status in {401, 403}
     if not isinstance(value, Mapping):
-        return False
+        return status in {401, 403}
     msg_cd = str(value.get('msg_cd') or '').strip()
+    if msg_cd in {'EGW00201', 'EGW00215'} or status == 429:
+        return False
     message = str(value.get('msg1') or '').strip().lower()
-    return msg_cd == 'EGW00123' or 'token expired' in message or 'expired token' in message
+    return status in {401, 403} or msg_cd == 'EGW00123' or 'token expired' in message or 'expired token' in message
 
 
 def _parse_expiration(payload: Mapping[str, Any], issued_at: datetime) -> datetime:

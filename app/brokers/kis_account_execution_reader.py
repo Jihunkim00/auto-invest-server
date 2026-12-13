@@ -54,12 +54,6 @@ class ExecutionReadBudget:
     def take(self):
         if self.calls >= self.max_calls:
             raise ExecutionHistoryError('incomplete', 'call_budget_exceeded')
-        if self.last_call is not None:
-            delay = max(0, self.min_interval - (self.clock() - self.last_call))
-            if delay >= self.remaining():
-                raise ExecutionHistoryError('incomplete', 'read_deadline_exceeded')
-            if delay:
-                self.sleep(delay)
         timeout = min(10, self.remaining())
         self.last_call = self.clock()
         self.calls += 1
@@ -129,7 +123,8 @@ def read_account_page(*, credentials, get_token, send_get, budget, path,
             with production_kis_request(), telemetry as details:
                 response = tracked_kis_call(send_get, BASE_URLS[environment] + path, account=account_scope,
                     app_key=credentials['app_key'], environment=environment, params=params, headers=headers,
-                    timeout=timeout)
+                    timeout=timeout, operation_remaining=budget.remaining(), read_interval=budget.min_interval,
+                    balance_details=details if balance_scope is not None else None)
                 details['http_status'] = getattr(response, 'status_code', 500)
                 payload = response.json()
                 if balance_scope is not None:

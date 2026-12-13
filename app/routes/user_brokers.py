@@ -149,10 +149,12 @@ def get_user_broker_account(
     db: Session = Depends(get_db),
     user: User = Depends(require_regular_user),
     service: UserBrokerAccountService = Depends(get_user_broker_account_service),
+    refresh_source: str | None = None,
 ):
     from app.brokers.kis_balance_coordination import balance_request_source
 
-    with balance_request_source("user_dashboard", display_owner=user.id):
+    source = "login_account_refresh" if refresh_source == "login" else "user_dashboard"
+    with balance_request_source(source, display_owner=user.id):
         return _run(lambda: service.get_broker_snapshot(db, user, provider))
 
 

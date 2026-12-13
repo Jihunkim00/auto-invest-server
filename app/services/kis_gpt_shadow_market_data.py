@@ -11,6 +11,7 @@ import requests
 
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_request_diagnostics import tracked_kis_call
+from app.brokers.kis_request_coordinator import KisRequestDeferred
 from app.services.kis_corporate_event_service import dividend_events
 from app.services.kis_stop_loss_aware_feature_service import KST, MINUTE, number, timestamp
 
@@ -102,6 +103,7 @@ class KisShadowMarketData:
                     "appsecret": self.settings.kis_app_secret, "tr_id": tr_id, "custtype": "P",
                 },
                 timeout=min(3.0, max(0.1, (deadline - time.perf_counter()) / 2)),
+                operation_remaining=max(0, deadline - time.perf_counter()),
             )
             response.raise_for_status()
             data = response.json()
@@ -109,6 +111,8 @@ class KisShadowMarketData:
                     or (not allow_continuation and response.headers.get("tr_cont") in {"M", "F"})):
                 return None, 1
             return data, 1
+        except KisRequestDeferred:
+            return defer("shared_request_coordinator")
         except (ValueError, requests.RequestException):
             return None, 1
         finally:

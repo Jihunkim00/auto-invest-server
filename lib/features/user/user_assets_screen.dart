@@ -119,6 +119,10 @@ class _UserBrokerStatusCard extends StatelessWidget {
       color = Colors.amberAccent;
       icon = Icons.sync;
       title = '\uC5F0\uACB0 \uC0C1\uD0DC \uD655\uC778 \uC911\u2026';
+    } else if (snapshot?.isStale == true) {
+      color = Colors.orangeAccent;
+      icon = Icons.history;
+      title = '이전 계좌 정보';
     } else if (snapshot?.connected == true) {
       color = Colors.greenAccent;
       icon = Icons.check_circle_outline;
@@ -158,6 +162,9 @@ class _UserBrokerStatusCard extends StatelessWidget {
                   '$broker \u00B7 $mode',
                   style: const TextStyle(color: Colors.white70),
                 ),
+                if (snapshot?.isStale == true && snapshot?.fetchedAt != null)
+                  Text(
+                      '마지막 성공 조회 ${snapshot!.fetchedAt!.toLocal().toString().split('.').first}'),
                 if (snapshot?.connected == true)
                   const Padding(
                     padding: EdgeInsets.only(top: 4),

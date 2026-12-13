@@ -112,20 +112,21 @@ def test_inflight_balance_coalesces_only_compatible_authenticated_display_reads(
         with coordination.balance_request_source("admin_dashboard", display_owner=owner):
             return FakeKisClient(settings).list_positions()
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         leader = pool.submit(read, 1)
         assert waiting.wait(5)
         same = pool.submit(read, 1)
         try:
             assert joined.wait(5)
             assert len(calls) == 1
-            assert read(2)
-            assert read(1, get_settings().model_copy(update={"kis_account_no": "33334444"}))
-            assert read(None)  # Execution and unauthenticated reads bypass sharing.
-            assert len(calls) == 4
+            other_owner = pool.submit(read, 2)
+            other_account = pool.submit(read, 1, get_settings().model_copy(update={"kis_account_no": "33334444"}))
+            execution = pool.submit(read, None)
         finally:
             release.set()
         assert leader.result(timeout=5) == same.result(timeout=5)
+        assert all(flight.result(timeout=5) for flight in (other_owner, other_account, execution))
+        assert len(calls) == 4 and "33334444" in calls
     assert read(1) and len(calls) == 5  # No completed response is reused.
 
 

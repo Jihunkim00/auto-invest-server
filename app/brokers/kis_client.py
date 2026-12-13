@@ -4,7 +4,6 @@ import json
 import math
 import re
 import time
-import threading
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -14,7 +13,8 @@ import requests
 from app.brokers.base import BrokerNotEnabledError, KisApiError
 from app.brokers.kis_balance_coordination import (
     balance_request_operation,
-    invalidate_display_balance, observe_balance_request, safe_balance_response_fields,
+    capture_display_metadata, display_metadata_requested, invalidate_display_balance, observe_balance_request,
+    read_display_snapshot, safe_balance_response_fields,
     share_display_balance,
 )
 from app.brokers.kis_auth_manager import KisAuthManager
@@ -87,9 +87,6 @@ class KisClient:
     def __init__(self, settings=None, auth_manager: KisAuthManager | None = None):
         self.settings = settings or get_settings()
         self.auth_manager = auth_manager or KisAuthManager(self.settings)
-        # simple in-process read-only rate limiter
-        self._read_only_lock = threading.Lock()
-        self._last_read_only_request_time = 0.0
 
     def is_configured(self) -> bool:
         return self.auth_manager.is_configured()
@@ -807,6 +804,9 @@ class KisClient:
             },
         )
         rows = response.get('output')
+        if response.get("_kis_open_orders_continuation") in {"M", "F"}:
+            raise KisApiError("KIS open orders continuation incomplete",
+                              details={"error_type": "incomplete_snapshot"})
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError('open_orders_unavailable')
         orders = []
@@ -886,13 +886,18 @@ class KisClient:
                 "CTX_AREA_NK100": "",
             },
         )
-        rows = _as_list(response.get("output1") or response.get("output"))
+        rows = response.get("output1", response.get("output"))
+        if (response.get("_kis_execution_continuation") in {"M", "F"}
+                or not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)):
+            raise KisApiError("KIS order execution response incomplete",
+                              details={"error_type": "incomplete_snapshot"})
         return {
             "provider": "kis",
             "environment": self.settings.kis_env,
             "order_no": str(order_no or "").strip() or None,
             "start_date": safe_start.isoformat(),
             "end_date": safe_end.isoformat(),
+            "complete": True,
             "count": len(rows),
             "orders": rows,
             "raw_status": "ok",
@@ -1031,7 +1036,22 @@ class KisClient:
         )):
             scope = None
         with balance_request_operation():
-            return share_display_balance(scope, (KIS_BALANCE_PATH, self._balance_tr_id()), self._read_balance_pages)
+            compatibility = (KIS_BALANCE_PATH, self._balance_tr_id())
+            if scope is not None and display_metadata_requested():
+                result, metadata = read_display_snapshot(scope, compatibility, self._read_display_balance)
+                capture_display_metadata(metadata)
+                if result is None:
+                    raise KisApiError("KIS balance unavailable", details=metadata)
+                return result
+            return share_display_balance(scope, compatibility, self._read_balance_pages)
+
+    def _read_display_balance(self):
+        result = self._read_balance_pages()
+        positions, summary = result.get("output1"), result.get("output2")
+        if (not isinstance(positions, list) or any(not isinstance(row, dict) for row in positions)
+                or not _first_dict(summary)):
+            raise KisApiError("KIS balance snapshot incomplete", details={"error_type": "incomplete_snapshot"})
+        return result
 
     def _read_balance_pages(self) -> dict:
         params = {
@@ -1138,13 +1158,17 @@ class KisClient:
             request_kind=request_kind,
         )
         balance = method == "GET" and path == KIS_BALANCE_PATH
+        private_read = method == "GET" and path in {
+            KIS_BALANCE_PATH, KIS_OPEN_ORDERS_PATH, KIS_POSSIBLE_ORDER_PATH, KIS_DAILY_ORDER_EXECUTIONS_PATH,
+        }
         if balance:
             from app.services.kis_order_account_scope import kis_client_cache_scope
             scope = kis_client_cache_scope(self)
+        rejected_token = None
 
         def send_request(access_token: str | None = None) -> tuple[dict, int]:
+            nonlocal rejected_token
             from app.services.scheduler_task_supervisor import check_scheduler_task_active
-            rate_wait = 0.0
             if request_kind == 'read_only':
                 check_scheduler_task_active()
             headers = self.build_headers(
@@ -1152,11 +1176,8 @@ class KisClient:
                 include_auth=True,
                 access_token=access_token,
             )
-            if request_kind == 'read_only':
-                # Apply the client's existing spacing to every outbound attempt.
-                started_wait = time.monotonic()
-                self._space_read_only_request()
-                rate_wait = time.monotonic() - started_wait
+            if access_token is None:
+                rejected_token = str(headers.get("authorization") or "").removeprefix("Bearer ")
             if continuation:
                 headers["tr_cont"] = continuation
             telemetry = {}
@@ -1170,7 +1191,7 @@ class KisClient:
                                             "token_retry" if access_token is not None else "read")
                     if method == "GET":
                         with (observe_balance_request(
-                            scope, rate_wait_seconds=rate_wait,
+                            scope,
                             token_retry_index=int(access_token is not None),
                             environment=self.settings.kis_env, continuation=bool(continuation),
                         ) if balance else nullcontext({})) as telemetry:
@@ -1180,7 +1201,9 @@ class KisClient:
                                     datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y%m%d'))
                                 response = tracked_kis_call(requests.get, url, account='admin',
                                     app_key=self.settings.kis_app_key, environment=self.settings.kis_env,
-                                    historical=historical, params=params or {}, headers=headers, timeout=10)
+                                    historical=historical, params=params or {}, headers=headers, timeout=10,
+                                    read_interval=getattr(self.settings, "kis_read_only_min_interval_seconds", 1.0),
+                                    balance_details=telemetry if balance else None)
                             except requests.RequestException as exc:
                                 telemetry["error_type"] = type(exc).__name__
                                 raise
@@ -1197,8 +1220,9 @@ class KisClient:
                         if balance:
                             context.update(telemetry)
                     elif method == "POST":
-                        response = requests.post(
-                            url,
+                        response = tracked_kis_call(
+                            requests.post, url, account='admin', app_key=self.settings.kis_app_key,
+                            environment=self.settings.kis_env,
                             data=json.dumps(payload or {}),
                             headers=headers,
                             timeout=10,
@@ -1230,13 +1254,12 @@ class KisClient:
                         details=details,
                     ) from exc
                 else:
-                    # For HTTP errors, if can't parse JSON, raise with response_text
                     details = {
                         **context,
                         "http_status": response.status_code,
                         "error_type": "invalid_json_on_error",
                     }
-                    if not balance:
+                    if not private_read:
                         details["response_text"] = response.text
                     raise KisApiError(
                         _format_kis_api_error(
@@ -1263,7 +1286,7 @@ class KisClient:
                         "http_status": response.status_code,
                         "error_type": "unexpected_shape_on_error",
                     }
-                    if not balance:
+                    if not private_read:
                         details["response_text"] = json.dumps(data)
                     raise KisApiError(
                         _format_kis_api_error(
@@ -1273,10 +1296,15 @@ class KisClient:
                         details=details,
                     )
 
-            if balance:
+            continuation_fields = {
+                KIS_BALANCE_PATH: "_kis_balance_continuation",
+                KIS_OPEN_ORDERS_PATH: "_kis_open_orders_continuation",
+                KIS_DAILY_ORDER_EXECUTIONS_PATH: "_kis_execution_continuation",
+            }
+            if path in continuation_fields:
                 flag = (getattr(response, "headers", None) or {}).get("tr_cont")
                 if flag is not None:
-                    data = {**data, "_kis_balance_continuation": str(flag).strip().upper()}
+                    data = {**data, continuation_fields[path]: str(flag).strip().upper()}
             return data, response.status_code
 
         response_data, status = send_request()
@@ -1287,13 +1315,18 @@ class KisClient:
                 send_request=send_request,
                 context=context,
                 request_kind=request_kind,
+                rejected_token=rejected_token,
             )
         elif status >= 400:
             details = {
                 **context,
                 "http_status": status,
             }
-            if not balance:
+            if private_read:
+                details.update(safe_balance_response_fields(response_data, sensitive=[
+                    *_known_sensitive_values(self.settings), rejected_token,
+                ]))
+            else:
                 details["response_text"] = json.dumps(response_data)
             raise KisApiError(
                 _format_kis_api_error(
@@ -1341,14 +1374,6 @@ class KisClient:
 
         return response_data
 
-    def _space_read_only_request(self):
-        min_interval = float(getattr(self.settings, "kis_read_only_min_interval_seconds", 1.0) or 1.0)
-        with self._read_only_lock:
-            delay = min_interval - (time.monotonic() - self._last_read_only_request_time)
-            if delay > 0:
-                time.sleep(delay)
-            self._last_read_only_request_time = time.monotonic()
-
     def _refresh_and_retry_after_token_expired(
         self,
         *,
@@ -1357,6 +1382,7 @@ class KisClient:
         send_request,
         context: dict,
         request_kind: str,
+        rejected_token=None,
     ) -> tuple[dict, int]:
         allowed, diagnostics = self._token_refresh_guard_diagnostics()
         guard_bypassed = not allowed and request_kind == "read_only"
@@ -1389,9 +1415,9 @@ class KisClient:
             )
 
         try:
-            refreshed_token = (
-                self.auth_manager.refresh_access_token_for_expired_api_token()
-            )
+            refresh = self.auth_manager.refresh_access_token_for_expired_api_token
+            refreshed_token = (refresh(rejected_token=rejected_token)
+                               if isinstance(self.auth_manager, KisAuthManager) else refresh())
         except Exception as exc:
             details = self._sanitize_diagnostics(
                 {

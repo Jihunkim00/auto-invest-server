@@ -287,39 +287,48 @@ class _AccountConnectionCard extends StatelessWidget {
             userSnapshot == null
         : controller.portfolioLoadError != null ||
             (!controller.portfolioLoaded &&
-                controller.selectedPortfolioUnavailable);
+                controller.selectedPortfolioUnavailable) ||
+            (controller.selectedPortfolioSummary.balanceUnavailable &&
+                controller.selectedPortfolioSummary.positionsUnavailable);
     final loading = readOnlyUser
         ? userLoading || userState == UserBrokerAccountLoadState.loading
         : !failed && !controller.portfolioLoaded;
     final connected = readOnlyUser
         ? userSnapshot?.connected == true
         : controller.portfolioLoaded && !failed;
+    final staleAt = readOnlyUser
+        ? userSnapshot?.isStale == true
+            ? userSnapshot?.fetchedAt
+            : null
+        : controller.selectedPortfolioSummary.staleAccountSnapshotAt;
     final color = notConfigured
         ? Colors.white54
-        : failed || retrying
+        : failed || retrying || staleAt != null
             ? AppTheme.warning
             : loading
                 ? AppTheme.primaryAccent
                 : AppTheme.positive;
-    final label = notConfigured
-        ? '계좌 미설정'
-        : failed
-            ? readOnlyUser
-                ? '\uC5F0\uACB0 \uC624\uB958'
-                : strings.connectionError
-            : retrying
-                ? '\uC77C\uC2DC \uC624\uB958, \uB2E4\uC2DC \uC2DC\uB3C4 \uC911'
-                : loading
-                    ? readOnlyUser
-                        ? '\uC5F0\uACB0 \uC0C1\uD0DC \uD655\uC778 \uC911\u2026'
-                        : strings.connectionLoading(broker)
-                    : readOnlyUser
-                        ? userState == UserBrokerAccountLoadState.loaded
-                            ? connected
-                                ? '\uC5F0\uACB0\uB428'
-                                : '\uACC4\uC88C \uC815\uBCF4 \uB85C\uB4DC \uC644\uB8CC'
-                            : '\uC870\uD68C \uC0C1\uD0DC \uD655\uC778 \uC911\u2026'
-                        : strings.connectionSuccess(broker);
+    final label = staleAt != null && !failed
+        ? '이전 계좌 정보 · 마지막 성공 조회 ${staleAt.toLocal().toString().split('.').first}'
+        : notConfigured
+            ? '계좌 미설정'
+            : failed
+                ? readOnlyUser
+                    ? '\uC5F0\uACB0 \uC624\uB958'
+                    : strings.connectionError
+                : retrying
+                    ? '\uC77C\uC2DC \uC624\uB958, \uB2E4\uC2DC \uC2DC\uB3C4 \uC911'
+                    : loading
+                        ? readOnlyUser
+                            ? '\uC5F0\uACB0 \uC0C1\uD0DC \uD655\uC778 \uC911\u2026'
+                            : strings.connectionLoading(broker)
+                        : readOnlyUser
+                            ? userState == UserBrokerAccountLoadState.loaded
+                                ? connected
+                                    ? '\uC5F0\uACB0\uB428'
+                                    : '\uACC4\uC88C \uC815\uBCF4 \uB85C\uB4DC \uC644\uB8CC'
+                                : '\uC870\uD68C \uC0C1\uD0DC \uD655\uC778 \uC911\u2026'
+                            : strings.connectionSuccess(broker);
     final icon = notConfigured
         ? Icons.link_off
         : failed
@@ -364,6 +373,8 @@ class _AccountConnectionCard extends StatelessWidget {
                 ),
                 if (!readOnlyUser &&
                     !loading &&
+                    !failed &&
+                    staleAt == null &&
                     controller.portfolioLoadedAt != null) ...[
                   const SizedBox(height: 3),
                   Text(

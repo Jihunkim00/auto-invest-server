@@ -7,10 +7,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.core.enums import InternalOrderStatus
 from app.db.database import get_db
 from app.db.models import OrderLog, PositionLifecycle, TradeRunLog
 from app.main import app
+from app.services.auth_service import create_session, ensure_admin_user
 from app.services.automation_profile_buy_scheduler_service import (
     AutomationProfileBuySchedulerService,
 )
@@ -32,6 +34,11 @@ from app.tests.integration.test_kis_automation_scheduler_replay import (
 
 
 pytestmark = pytest.mark.usefixtures('fake_kis_admin_credentials')
+
+
+@pytest.fixture
+def admin_session_cookie(db_session):
+    return {get_settings().session_cookie_name: create_session(db_session, ensure_admin_user(db_session))}
 
 
 def _canonical_position_harness(
@@ -534,6 +541,7 @@ def _set_profile_schedule(
 def test_active_profile_thresholds_are_used_by_read_only_kis_position_manage(
     db_session,
     monkeypatch,
+    admin_session_cookie,
 ):
     harness = build_harness(db_session, monkeypatch, mode='live')
     _set_profile_schedule(harness, db_session, take_profit=8.0)
@@ -555,7 +563,7 @@ def test_active_profile_thresholds_are_used_by_read_only_kis_position_manage(
 
     app.dependency_overrides[get_db] = override_get_db
     try:
-        response = TestClient(app).get('/kis/positions/manage')
+        response = TestClient(app, cookies=admin_session_cookie).get('/kis/positions/manage')
     finally:
         app.dependency_overrides.clear()
 
@@ -580,6 +588,7 @@ def test_active_profile_thresholds_are_used_by_read_only_kis_position_manage(
 def test_legacy_default_take_profit_cannot_override_active_profile_take_profit(
     db_session,
     monkeypatch,
+    admin_session_cookie,
 ):
     harness = build_harness(db_session, monkeypatch, mode='live')
     _set_profile_schedule(harness, db_session, take_profit=8.0)
@@ -601,11 +610,12 @@ def test_legacy_default_take_profit_cannot_override_active_profile_take_profit(
 
     app.dependency_overrides[get_db] = override_get_db
     try:
-        body = TestClient(app).get('/kis/positions/manage').json()
+        response = TestClient(app, cookies=admin_session_cookie).get('/kis/positions/manage')
     finally:
         app.dependency_overrides.clear()
 
-    item = body['positions'][0]
+    assert response.status_code == 200
+    item = response.json()['positions'][0]
     assert item['take_profit_triggered'] is False
     assert item['pl_diagnostics']['take_profit_threshold_pct'] == 8.0
     assert item['pl_diagnostics']['take_profit_threshold_pct'] not in {2.0, 3.0}

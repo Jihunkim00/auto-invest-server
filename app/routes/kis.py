@@ -1,14 +1,14 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi import Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.brokers.base import KisApiError, KisAuthError, KisConfigurationError
-from app.brokers.kis_balance_coordination import balance_request_source
+from app.brokers.kis_balance_coordination import balance_request_source, display_response_metadata, read_display_snapshot
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_client import KisClient
 from app.config import get_settings
@@ -89,7 +89,7 @@ from app.services.kis_watchlist_update_service import (
 from app.services.market_profile_service import MarketProfileError
 from app.services.market_session_service import MarketSessionError, MarketSessionService
 from app.services.runtime_setting_service import RuntimeSettingService
-from app.services.auth_dependencies import require_admin
+from app.services.auth_dependencies import require_admin, require_admin_or_uninitialized_legacy_access
 
 router = APIRouter(prefix="/kis", tags=["kis"])
 
@@ -222,16 +222,24 @@ def get_kis_market_bars(symbol: str, limit: int = 120, db: Session = Depends(get
 
 
 @router.get("/account/balance")
-def get_kis_account_balance(request: Request, db: Session = Depends(get_db)):
+def get_kis_account_balance(
+    db: Session = Depends(get_db), admin=Depends(require_admin_or_uninitialized_legacy_access),
+    refresh_source: str | None = None,
+):
     client = _client(db)
     try:
-        with balance_request_source("admin_dashboard", display_owner=_dashboard_admin_id(request, db)):
-            return client.get_account_balance()
+        source = "login_account_refresh" if refresh_source == "login" else "admin_dashboard"
+        with balance_request_source(source, display_owner=admin.id if admin else None), display_response_metadata() as metadata:
+            balance = client.get_account_balance()
+        return {**balance, **metadata}
     except KisConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except KisAuthError as exc:
         raise HTTPException(status_code=502, detail={"message": str(exc)})
     except KisApiError as exc:
+        if exc.details.get("data_status") == "unavailable":
+            return {"provider": "kis", "environment": client.settings.kis_env,
+                    "currency": "KRW", "cash": None, "cash_balance": None, **exc.details}
         raise HTTPException(
             status_code=502, detail={"message": str(exc), "details": exc.details}
         )
@@ -244,15 +252,14 @@ def get_kis_possible_order(
     price: float | None = Query(default=None, gt=0),
     side: str = Query(default="buy", max_length=10),
     db: Session = Depends(get_db),
+    _admin=Depends(require_admin_or_uninitialized_legacy_access),
 ):
     client = _client(db)
     try:
-        return client.get_domestic_possible_order(
-            symbol=symbol,
-            order_type=order_type,
-            order_price=price,
-            side=side,
-        )
+        with balance_request_source("admin_dashboard"):
+            return client.get_domestic_possible_order(
+                symbol=symbol, order_type=order_type, order_price=price, side=side,
+            )
     except (ValueError, KisConfigurationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except KisAuthError as exc:
@@ -264,37 +271,53 @@ def get_kis_possible_order(
 
 
 @router.get("/account/positions")
-def list_kis_positions(request: Request, db: Session = Depends(get_db)):
+def list_kis_positions(
+    db: Session = Depends(get_db), admin=Depends(require_admin_or_uninitialized_legacy_access),
+    refresh_source: str | None = None,
+):
     client = _client(db)
     try:
-        with balance_request_source("admin_dashboard", display_owner=_dashboard_admin_id(request, db)):
+        source = "login_account_refresh" if refresh_source == "login" else "admin_dashboard"
+        with balance_request_source(source, display_owner=admin.id if admin else None), display_response_metadata() as metadata:
             positions = client.list_positions()
         return {
             "provider": "kis",
             "environment": client.settings.kis_env,
             "count": len(positions),
             "positions": positions,
+            **metadata,
         }
     except KisConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except KisAuthError as exc:
         raise HTTPException(status_code=502, detail={"message": str(exc)})
     except KisApiError as exc:
+        if exc.details.get("data_status") == "unavailable":
+            return {"provider": "kis", "environment": client.settings.kis_env,
+                    "count": None, "positions": None, **exc.details}
         raise HTTPException(
             status_code=502, detail={"message": str(exc), "details": exc.details}
         )
 
 
 @router.get("/account/open-orders")
-def list_kis_open_orders(db: Session = Depends(get_db)):
+def list_kis_open_orders(
+    db: Session = Depends(get_db), admin=Depends(require_admin_or_uninitialized_legacy_access),
+    refresh_source: str | None = None,
+):
+    from app.services.kis_order_account_scope import kis_client_cache_scope
+
     client = _client(db)
     try:
-        orders = client.list_open_orders()
+        source = "login_account_refresh" if refresh_source == "login" else "admin_dashboard"
+        with balance_request_source(source, display_owner=admin.id if admin else None):
+            orders, metadata = read_display_snapshot(kis_client_cache_scope(client), "open_orders", client.list_open_orders)
         return {
             "provider": "kis",
             "environment": client.settings.kis_env,
-            "count": len(orders),
+            "count": len(orders) if orders is not None else None,
             "orders": orders,
+            **metadata,
         }
     except KisConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -307,14 +330,15 @@ def list_kis_open_orders(db: Session = Depends(get_db)):
 
 
 @router.get("/positions/manage")
-def manage_kis_positions(db: Session = Depends(get_db)):
+def manage_kis_positions(db: Session = Depends(get_db), _admin=Depends(require_admin_or_uninitialized_legacy_access)):
     client = _client(db)
     service = KisPositionManagementService(
         client,
         automation_profiles=AutomationProfileService(),
     )
     try:
-        return service.positions_manage(db)
+        with balance_request_source("admin_dashboard"):
+            return service.positions_manage(db)
     except KisConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except KisAuthError as exc:
@@ -1195,14 +1219,6 @@ def _dedupe_strings(values: list[str]) -> list[str]:
         if value and value not in result:
             result.append(value)
     return result
-
-
-def _dashboard_admin_id(request, db):
-    from app.services.auth_service import get_session_user
-
-    token = request.cookies.get(get_settings().session_cookie_name)
-    user = get_session_user(db, token, touch=False) if token else None
-    return user.id if user is not None and user.role == "admin" else None
 
 
 def _client(db: Session) -> KisClient:

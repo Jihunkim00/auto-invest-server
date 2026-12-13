@@ -19,7 +19,8 @@ from app.brokers.kis_account_execution_reader import (
 )
 from app.db.models import KisOrderReconciliationState, OrderLog, TradeRunLog, User
 from app.services.account_trading_limit_service import AccountTradingLimitError
-from app.services.kis_order_account_scope import resolve_order_account_scope
+from app.brokers.kis_balance_coordination import balance_request_source, invalidate_display_balance
+from app.services.kis_order_account_scope import kis_client_cache_scope, resolve_order_account_scope
 from app.services.kis_order_mapper import map_kis_order_row
 from app.services.kis_position_lifecycle_service import KisPositionLifecycleService
 from app.services.kis_payload_sanitizer import sanitize_kis_payload
@@ -185,6 +186,10 @@ class KisAutomaticOrderReconciliationService:
         }
 
     def reconcile_account(self, db, *, owner_user_id=None, client=None, trigger='slot', order_id=None):
+        owner = (db.get(User, owner_user_id) if owner_user_id is not None
+                 else db.query(User).filter_by(role='admin').first())
+        if owner is not None and not owner.enabled:
+            return {**self.status(db, owner_user_id=owner_user_id), 'status': 'account_disabled'}
         now = _utc(self.now_provider())
         key, token = _scope_key(owner_user_id), uuid.uuid4().hex
         state = db.get(KisOrderReconciliationState, key)
@@ -258,7 +263,6 @@ class KisAutomaticOrderReconciliationService:
                         raise ReconciliationEvidenceError('history_date_out_of_supported_range')
                     if day not in histories:
                         try:
-                            from app.brokers.kis_balance_coordination import balance_request_source
                             with balance_request_source('order_sync'):
                                 histories[day] = self._history(client, day, budget)
                         except Exception as exc:
@@ -282,9 +286,10 @@ class KisAutomaticOrderReconciliationService:
                     if order.side == 'buy' and mapped.filled_qty:
                         lifecycle_service = KisPositionLifecycleService(client)
                         if mapped.internal_status == 'FILLED':
-                            position_snapshot = lifecycle_service.read_buy_link_snapshot(
-                                db, order, now=now.replace(tzinfo=UTC),
-                            )
+                            with balance_request_source('order_sync'):
+                                position_snapshot = lifecycle_service.read_buy_link_snapshot(
+                                    db, order, now=now.replace(tzinfo=UTC),
+                                )
                         current_scope = resolve_order_account_scope(db, order=order, client=client, require_enabled=False)
                         if current_scope != scope:
                             raise ReconciliationEvidenceError('order_account_mismatch')
@@ -344,6 +349,8 @@ class KisAutomaticOrderReconciliationService:
                     response_payload=json.dumps(evidence, ensure_ascii=False)))
                 db.commit()
                 db.refresh(order)
+                if reason is None and float(order.filled_qty or 0) > float(before['filled_qty'] or 0):
+                    invalidate_display_balance(kis_client_cache_scope(client))
                 if reason is None and order.internal_status in TERMINAL:
                     finalized += 1
         except Exception as exc:

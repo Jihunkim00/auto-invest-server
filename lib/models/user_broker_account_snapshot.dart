@@ -8,6 +8,7 @@ class UserBrokerAccountSnapshot {
     required this.positions,
     required this.openOrders,
     this.fetchedAt,
+    this.dataStatus,
   });
 
   final String provider;
@@ -15,6 +16,9 @@ class UserBrokerAccountSnapshot {
   final bool connected;
   final String connectionStatus;
   final DateTime? fetchedAt;
+  final String? dataStatus;
+  bool get isStale => dataStatus == 'stale';
+  bool get isUnavailable => dataStatus == 'unavailable';
   final UserBrokerAccountSummary account;
   final List<UserBrokerPosition> positions;
   final List<UserBrokerOpenOrder> openOrders;
@@ -28,7 +32,9 @@ class UserBrokerAccountSnapshot {
       environment: _readString(json['environment']) ?? '',
       connected: json['connected'] == true,
       connectionStatus: _readString(json['connection_status']) ?? 'unknown',
-      fetchedAt: _readDateTime(json['fetched_at']),
+      fetchedAt: _readDateTime(json['last_success_at']) ??
+          _readDateTime(json['fetched_at']),
+      dataStatus: _readString(json['data_status']),
       account: UserBrokerAccountSummary.fromJson(
         rawAccount is Map ? Map<String, dynamic>.from(rawAccount) : const {},
       ),
