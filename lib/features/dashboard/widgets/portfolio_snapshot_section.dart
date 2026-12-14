@@ -175,13 +175,28 @@ class PortfolioSnapshotSection extends StatelessWidget {
               text: controller.krPortfolioError ??
                   'KIS account data unavailable'),
         ],
+        if (isKr &&
+            summaryOverride == null &&
+            summary.staleAccountSnapshotAt != null) ...[
+          const SizedBox(height: 10),
+          _WarningNote(
+            text: strings.isKorean ? '이전 계좌 정보' : 'Stale account data',
+            detail: summary.staleAccountSnapshotAt!
+                .toLocal()
+                .toString()
+                .split('.')
+                .first,
+          ),
+        ],
         const SizedBox(height: 14),
         LayoutBuilder(builder: (context, constraints) {
           final tileWidth = _metricTileWidth(constraints.maxWidth);
           if (isKr) {
             final detailTileWidth =
                 _detailMetricTileWidth(constraints.maxWidth);
-            final stockEvaluationAmount = _krStockEvaluationAmount(summary);
+            final stockEvaluationAmount = summary.marketValueKnown
+                ? _krStockEvaluationAmount(summary)
+                : null;
             final cashBalance = _krCashBalance(summary);
             return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -197,8 +212,8 @@ class PortfolioSnapshotSection extends StatelessWidget {
                         width: tileWidth,
                         label:
                             strings.isKorean ? '보유주식 평가액' : 'Stock Evaluation',
-                        value: _money(stockEvaluationAmount,
-                            currency: summary.currency),
+                        value: _nullableMoney(stockEvaluationAmount,
+                            currency: summary.currency, nullDisplay: '--'),
                         color: Colors.white),
                     _MetricTile(
                         width: tileWidth,
@@ -221,8 +236,10 @@ class PortfolioSnapshotSection extends StatelessWidget {
                     _MetricTile(
                         width: tileWidth,
                         label: strings.isKorean ? '평가손익' : 'Unrealized P/L',
-                        value: _money(summary.totalUnrealizedPl,
-                            currency: summary.currency, signed: true),
+                        value: summary.unrealizedPlKnown
+                            ? _money(summary.totalUnrealizedPl,
+                                currency: summary.currency, signed: true)
+                            : '--',
                         color: plColor),
                   ]),
                   const SizedBox(height: 8),
@@ -244,7 +261,9 @@ class PortfolioSnapshotSection extends StatelessWidget {
                         width: detailTileWidth,
                         label: strings.isKorean ? '수익률' : 'Profit %',
                         value: _percentOrDash(
-                            _portfolioProfitPercent(summary, isKr: true),
+                            summary.unrealizedPlKnown
+                                ? _portfolioProfitPercent(summary, isKr: true)
+                                : null,
                             signed: true),
                         color: plColor),
                   ]),
@@ -1385,6 +1404,7 @@ String _nullableMoney(double? value,
 double _krStockEvaluationAmount(PortfolioSummary summary) {
   final explicitValue = summary.stockEvaluationAmount;
   if (explicitValue != null) return explicitValue;
+  if (summary.positionsUnavailable) return summary.totalMarketValue;
   return summary.positions
       .fold<double>(0, (total, position) => total + position.marketValue);
 }

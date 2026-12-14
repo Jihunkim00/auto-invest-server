@@ -73,6 +73,7 @@ class KisOrderSyncService:
             raise KisOrderSyncError("KIS order number is missing.")
 
         old_status = order.internal_status
+        old_filled_qty = order.filled_qty or 0
         now = _now_naive_utc()
         start_date = None
         end_date = None
@@ -144,6 +145,10 @@ class KisOrderSyncService:
 
         db.commit()
         db.refresh(order)
+        if (order.filled_qty or 0) > old_filled_qty:
+            from app.brokers.kis_balance_coordination import invalidate_display_balance
+            from app.services.kis_order_account_scope import kis_client_cache_scope
+            invalidate_display_balance(kis_client_cache_scope(self.client))
         self._sync_filled_buy_lifecycle(db, order)
         self._sync_filled_sell_lifecycle(db, order)
         return order
@@ -301,11 +306,13 @@ class KisOrderSyncService:
         attempts.append(attempt)
         try:
             _validate_inquiry_dates(start_date, end_date)
-            return self.client.inquire_daily_order_executions(
-                order_no=order_no,
-                start_date=start_date,
-                end_date=end_date,
-            )
+            from app.brokers.kis_balance_coordination import balance_request_source
+            with balance_request_source("order_sync"):
+                return self.client.inquire_daily_order_executions(
+                    order_no=order_no,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
         except Exception as exc:
             attempt["error"] = _exception_payload(exc)
             raise

@@ -181,6 +181,20 @@ def _isolate_file_backed_test_database(request):
     assert wait_for_checkpoint_writer(10), 'Checkpoint writer outlived the isolated test database'
 
 
+@pytest.fixture(autouse=True)
+def _isolate_kis_request_state(monkeypatch):
+    from collections import OrderedDict
+
+    from app.brokers import kis_balance_coordination as balance, kis_request_coordinator as pacing
+
+    # The transport matrix supplies its own clock and full pacing policy.
+    # Existing application replays use a short policy on isolated fake transports.
+    policy = pacing.RequestPolicy(ledger_interval=0, live_rest_interval=0, paper_rest_interval=0,
+                                  read_interval=0, ledger_cooldown=0, credential_cooldown=0)
+    monkeypatch.setattr(pacing, 'coordinator', pacing.KisRequestCoordinator(policy))
+    monkeypatch.setattr(balance, '_display', OrderedDict())
+
+
 @pytest.fixture()
 def fake_kis_admin_credentials(monkeypatch):
     # Account identity for FakeKisClient only; no real account or transport.

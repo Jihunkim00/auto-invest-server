@@ -1,0 +1,1796 @@
+[
+  {
+    "version": "PR147",
+    "policy": "credential",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 10,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 8,
+    "peak_ledger_concurrency": 3,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {
+      "EGW00201": 9
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_balance": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "dashboard": [
+        0.75,
+        0.75,
+        0.75
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "credential",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 5,
+    "compatible_dashboard_reuses": 1,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 2,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 3,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "protective": [
+        1.13,
+        1.13,
+        1.13
+      ],
+      "scheduler": [
+        2.87,
+        2.87,
+        2.87
+      ],
+      "first_balance": [
+        4.12,
+        4.12,
+        4.12
+      ],
+      "dashboard": [
+        2.68,
+        5.37,
+        5.37
+      ],
+      "scheduler_queue": [
+        1.13,
+        2.26,
+        2.26
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "ledger",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 10,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 8,
+    "peak_ledger_concurrency": 3,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {
+      "EGW00215": 8
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "dashboard": [
+        0.82,
+        0.88,
+        0.88
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "ledger",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 5,
+    "compatible_dashboard_reuses": 1,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 2,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 3,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.12,
+        0.12,
+        0.12
+      ],
+      "first_balance": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "protective": [
+        1.13,
+        1.13,
+        1.13
+      ],
+      "scheduler": [
+        4.0,
+        4.0,
+        4.0
+      ],
+      "dashboard": [
+        2.62,
+        5.25,
+        5.25
+      ],
+      "scheduler_queue": [
+        1.75,
+        2.5,
+        2.5
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "temporary_outage",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 10,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 8,
+    "peak_ledger_concurrency": 3,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {
+      "EGW00215": 9
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "dashboard": [
+        0.75,
+        0.75,
+        0.75
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "temporary_outage",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 6,
+    "compatible_dashboard_reuses": 1,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 2,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {
+      "EGW00215": 2
+    },
+    "retries": 1,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 2,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "protective": [
+        2.12,
+        2.12,
+        2.12
+      ],
+      "scheduler": [
+        6.13,
+        6.13,
+        6.13
+      ],
+      "first_balance": [
+        7.38,
+        7.38,
+        7.38
+      ],
+      "dashboard": [
+        4.31,
+        8.62,
+        8.62
+      ],
+      "scheduler_queue": [
+        2.81,
+        4.62,
+        4.62
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "slow_optional",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 10,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 5,
+    "peak_ledger_concurrency": 3,
+    "successful_refreshes": 2,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "first_balance": [
+        2.5,
+        2.5,
+        2.5
+      ],
+      "dashboard": [
+        7.5,
+        7.5,
+        7.5
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "slow_optional",
+    "accounts": 1,
+    "logical_reads": 6,
+    "physical_requests": 5,
+    "compatible_dashboard_reuses": 1,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 2,
+    "dashboard_refreshes": 2,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 3,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "first_balance": [
+        2.5,
+        2.5,
+        2.5
+      ],
+      "protective": [
+        2.38,
+        2.38,
+        2.38
+      ],
+      "scheduler": [
+        5.25,
+        5.25,
+        5.25
+      ],
+      "dashboard": [
+        4.38,
+        8.75,
+        8.75
+      ],
+      "scheduler_queue": [
+        2.38,
+        3.75,
+        3.75
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "credential",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 16,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 14,
+    "peak_ledger_concurrency": 5,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {
+      "EGW00201": 14
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_balance": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "dashboard": [
+        0.62,
+        0.75,
+        0.75
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "credential",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 9,
+    "compatible_dashboard_reuses": 2,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 4,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 5,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "first_balance": [
+        4.07,
+        7.88,
+        7.88
+      ],
+      "protective": [
+        1.25,
+        1.25,
+        1.25
+      ],
+      "scheduler": [
+        6.0,
+        6.62,
+        6.62
+      ],
+      "dashboard": [
+        4.56,
+        10.38,
+        10.38
+      ],
+      "scheduler_queue": [
+        2.44,
+        3.88,
+        3.88
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "ledger",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 16,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 14,
+    "peak_ledger_concurrency": 5,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {
+      "EGW00215": 14
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_balance": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "dashboard": [
+        0.63,
+        0.75,
+        0.75
+      ],
+      "protective": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "ledger",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 9,
+    "compatible_dashboard_reuses": 2,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 4,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 5,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "first_balance": [
+        4.06,
+        7.74,
+        7.74
+      ],
+      "protective": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scheduler": [
+        5.94,
+        6.62,
+        6.62
+      ],
+      "dashboard": [
+        4.5,
+        10.25,
+        10.25
+      ],
+      "scheduler_queue": [
+        2.38,
+        3.74,
+        3.74
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "temporary_outage",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 16,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 14,
+    "peak_ledger_concurrency": 5,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {
+      "EGW00215": 15
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "dashboard": [
+        0.69,
+        0.87,
+        0.87
+      ],
+      "protective": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "temporary_outage",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 9,
+    "compatible_dashboard_reuses": 2,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 4,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {
+      "EGW00215": 2
+    },
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 5,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "protective": [
+        2.13,
+        2.13,
+        2.13
+      ],
+      "scheduler": [
+        6.62,
+        7.25,
+        7.25
+      ],
+      "first_balance": [
+        9.13,
+        9.75,
+        9.75
+      ],
+      "dashboard": [
+        5.5,
+        12.25,
+        12.25
+      ],
+      "scheduler_queue": [
+        3.38,
+        5.5,
+        5.5
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "slow_optional",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 16,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 8,
+    "peak_ledger_concurrency": 5,
+    "successful_refreshes": 4,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "first_balance": [
+        2.5,
+        2.5,
+        2.5
+      ],
+      "dashboard": [
+        6.25,
+        7.5,
+        7.5
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "slow_optional",
+    "accounts": 2,
+    "logical_reads": 10,
+    "physical_requests": 9,
+    "compatible_dashboard_reuses": 2,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 4,
+    "dashboard_refreshes": 4,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 5,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "first_balance": [
+        7.0,
+        11.5,
+        11.5
+      ],
+      "protective": [
+        2.38,
+        2.38,
+        2.38
+      ],
+      "scheduler": [
+        7.18,
+        7.87,
+        7.87
+      ],
+      "dashboard": [
+        7.0,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        3.06,
+        5.0,
+        5.0
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "credential",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 20,
+    "peak_ledger_concurrency": 7,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {
+      "EGW00201": 19
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_balance": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "dashboard": [
+        0.5,
+        0.75,
+        0.75
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "credential",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 14,
+    "compatible_dashboard_reuses": 2,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 5,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 7,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "first_balance": [
+        10.26,
+        11.5,
+        11.5
+      ],
+      "protective": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scheduler": [
+        7.75,
+        9.0,
+        9.0
+      ],
+      "dashboard": [
+        7.13,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        3.5,
+        5.0,
+        5.0
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "ledger",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 20,
+    "peak_ledger_concurrency": 7,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {
+      "EGW00215": 20
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_balance": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "dashboard": [
+        0.5,
+        0.75,
+        0.75
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "ledger",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 14,
+    "compatible_dashboard_reuses": 2,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 5,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 7,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "protective": [
+        1.13,
+        1.13,
+        1.13
+      ],
+      "scheduler": [
+        6.5,
+        7.75,
+        7.75
+      ],
+      "first_balance": [
+        10.26,
+        11.5,
+        11.5
+      ],
+      "dashboard": [
+        7.13,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        3.5,
+        4.74,
+        4.74
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "temporary_outage",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 20,
+    "peak_ledger_concurrency": 7,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {
+      "EGW00215": 21
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "dashboard": [
+        0.5,
+        0.75,
+        0.75
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "temporary_outage",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 17,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 3,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {
+      "EGW00215": 2
+    },
+    "retries": 1,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 7,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "protective": [
+        2.13,
+        2.13,
+        2.13
+      ],
+      "scheduler": [
+        9.75,
+        11.0,
+        11.0
+      ],
+      "first_balance": [
+        13.5,
+        14.88,
+        14.88
+      ],
+      "dashboard": [
+        11.19,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        4.0,
+        7.0,
+        7.0
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "slow_optional",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 11,
+    "peak_ledger_concurrency": 7,
+    "successful_refreshes": 6,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "first_balance": [
+        2.5,
+        2.5,
+        2.5
+      ],
+      "dashboard": [
+        5.0,
+        7.5,
+        7.5
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "slow_optional",
+    "accounts": 3,
+    "logical_reads": 14,
+    "physical_requests": 16,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 3,
+    "dashboard_refreshes": 6,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 7,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "protective": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scheduler": [
+        6.5,
+        7.75,
+        7.75
+      ],
+      "first_balance": [
+        13.75,
+        15.0,
+        15.0
+      ],
+      "dashboard": [
+        15.0,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        3.5,
+        4.74,
+        4.74
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "credential",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 34,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 32,
+    "peak_ledger_concurrency": 11,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {
+      "EGW00201": 29
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "first_balance": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "dashboard": [
+        0.5,
+        0.75,
+        0.75
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "credential",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 5,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 11,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.12,
+        0.12,
+        0.12
+      ],
+      "first_balance": [
+        16.5,
+        19.0,
+        19.0
+      ],
+      "protective": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scheduler": [
+        11.5,
+        14.0,
+        14.0
+      ],
+      "dashboard": [
+        13.25,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        6.0,
+        7.5,
+        7.5
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "ledger",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 34,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 32,
+    "peak_ledger_concurrency": 11,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {
+      "EGW00215": 32
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "dashboard": [
+        0.5,
+        0.75,
+        0.75
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "ledger",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 5,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 11,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "first_balance": [
+        16.87,
+        19.13,
+        19.13
+      ],
+      "protective": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scheduler": [
+        11.62,
+        14.0,
+        14.0
+      ],
+      "dashboard": [
+        13.38,
+        15.13,
+        15.13
+      ],
+      "scheduler_queue": [
+        6.06,
+        7.5,
+        7.5
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "temporary_outage",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 34,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 32,
+    "peak_ledger_concurrency": 11,
+    "successful_refreshes": 0,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {
+      "EGW00215": 33
+    },
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.37,
+        0.37,
+        0.37
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "dashboard": [
+        0.5,
+        0.75,
+        0.75
+      ],
+      "protective": [
+        0.26,
+        0.26,
+        0.26
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "temporary_outage",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 22,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 5,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {
+      "EGW00215": 2
+    },
+    "retries": 1,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 0,
+    "peak_queue": 10,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "protective": [
+        2.0,
+        2.0,
+        2.0
+      ],
+      "scheduler": [
+        13.5,
+        16.0,
+        16.0
+      ],
+      "dashboard": [
+        14.25,
+        15.0,
+        15.0
+      ],
+      "first_balance": [
+        19.75,
+        22.25,
+        22.25
+      ],
+      "scheduler_queue": [
+        6.0,
+        9.5,
+        9.5
+      ]
+    }
+  },
+  {
+    "version": "PR147",
+    "policy": "slow_optional",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 34,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 17,
+    "peak_ledger_concurrency": 11,
+    "successful_refreshes": 10,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 0,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 0,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.38,
+        0.38,
+        0.38
+      ],
+      "scheduler": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "protective": [
+        0.25,
+        0.25,
+        0.25
+      ],
+      "first_balance": [
+        2.5,
+        2.5,
+        2.5
+      ],
+      "dashboard": [
+        5.0,
+        7.5,
+        7.5
+      ],
+      "scheduler_queue": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  {
+    "version": "PR148",
+    "policy": "slow_optional",
+    "accounts": 5,
+    "logical_reads": 22,
+    "physical_requests": 18,
+    "compatible_dashboard_reuses": 0,
+    "peak_starts_per_second": 1,
+    "peak_ledger_concurrency": 1,
+    "successful_refreshes": 1,
+    "dashboard_refreshes": 10,
+    "simulated_failures": {},
+    "retries": 0,
+    "research_deferrals": 1,
+    "scheduler_deferrals": 0,
+    "protective_deferrals": 0,
+    "protective_successes": 1,
+    "peak_queue": 11,
+    "wait_seconds_p50_p95_max": {
+      "app_login_only": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.13,
+        0.13,
+        0.13
+      ],
+      "first_balance": [
+        21.25,
+        26.25,
+        26.25
+      ],
+      "protective": [
+        2.38,
+        2.38,
+        2.38
+      ],
+      "scheduler": [
+        12.75,
+        15.25,
+        15.25
+      ],
+      "dashboard": [
+        15.0,
+        15.0,
+        15.0
+      ],
+      "scheduler_queue": [
+        6.0,
+        8.75,
+        8.75
+      ]
+    }
+  }
+]

@@ -100,6 +100,19 @@ class Settings(BaseSettings):
     kis_token_cache_path: str | None = None
     # KIS read-only rate limiting and account state cache
     kis_read_only_min_interval_seconds: float = 1.0
+    kis_ledger_read_concurrency: int = 1
+    kis_ledger_read_min_interval_seconds: float = 1.2
+    kis_live_rest_min_interval_seconds: float = 0.15
+    kis_paper_rest_min_interval_seconds: float = 1.2
+    kis_request_queue_limit: int = 48
+    kis_optional_request_timeout_seconds: float = 3.0
+    kis_display_read_deadline_seconds: float = 15.0
+    kis_display_fresh_ttl_seconds: float = 10.0
+    kis_display_stale_limit_seconds: float = 120.0
+    kis_display_ledger_retry_limit: int = 2
+    kis_ledger_retry_base_seconds: float = 2.0
+    kis_ledger_retry_jitter_seconds: float = 0.25
+    kis_ledger_cooldown_seconds: float = 2.0
     kis_read_only_rate_limit_retry_seconds: float = 1.2
     kis_account_state_cache_ttl_seconds: float = 2.0
     kis_daily_bars_cache_ttl_seconds: float = 86400.0

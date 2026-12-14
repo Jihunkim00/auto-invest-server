@@ -419,8 +419,9 @@ class _RegularUserApi extends ApiClient {
 
   @override
   Future<UserBrokerAccountSnapshot> getMyBrokerAccountSnapshot(
-    String provider,
-  ) {
+    String provider, {
+    bool loginRefresh = false,
+  }) {
     snapshotProviders.add(provider);
     events.add('account:$provider:start');
     ownerAtAccountRequests.add(controller?.authenticatedRegularOwnerUserId);
@@ -448,7 +449,8 @@ class _RegularUserApi extends ApiClient {
       AutomationTodayDecisions.empty;
 
   @override
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async {
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+      {bool loginRefresh = false}) async {
     adminPortfolioReads += 1;
     return PortfolioSummary.empty(currency: 'KRW');
   }
@@ -482,7 +484,7 @@ class _AdminDashboardController extends DashboardController {
   int loadCalls = 0;
 
   @override
-  Future<void> load() async {
+  Future<void> load({bool loginRefresh = false}) async {
     loadCalls += 1;
     await apiClient.fetchKrPortfolioSummary();
     await loadMarketRegime();

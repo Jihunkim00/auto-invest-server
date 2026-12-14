@@ -115,7 +115,9 @@ class ApiClient {
       if (asOf != null) 'as_of': asOf,
     }).query;
     final path = provider == 'kis'
-        ? userScoped ? '/users/me/trading/executions' : '/kis/account/executions'
+        ? userScoped
+            ? '/users/me/trading/executions'
+            : '/kis/account/executions'
         : '/trading/fills';
     return TradeFillPage.fromJson(await _getJsonNoCache('$path?$query'));
   }
@@ -361,10 +363,11 @@ class ApiClient {
     required int userId,
     required double? maxTotalExposureKrw,
     required double? maxPositionNotionalKrw,
-  }) => _putJsonBody('/admin/users/$userId/trading-limits', {
-    'max_total_exposure_krw': maxTotalExposureKrw,
-    'max_position_notional_krw': maxPositionNotionalKrw,
-  });
+  }) =>
+      _putJsonBody('/admin/users/$userId/trading-limits', {
+        'max_total_exposure_krw': maxTotalExposureKrw,
+        'max_position_notional_krw': maxPositionNotionalKrw,
+      });
 
   Future<Map<String, dynamic>> fetchUserSettings() async {
     final payload = await _getJsonNoCache('/users/me/settings');
@@ -499,11 +502,13 @@ class ApiClient {
   }
 
   Future<UserBrokerAccountSnapshot> getMyBrokerAccountSnapshot(
-    String provider,
-  ) async {
+    String provider, {
+    bool loginRefresh = false,
+  }) async {
     final normalizedProvider = provider.trim().toLowerCase();
     final payload = await _getJsonNoCache(
-      '/users/me/brokers/${Uri.encodeComponent(normalizedProvider)}/account',
+      '/users/me/brokers/${Uri.encodeComponent(normalizedProvider)}/account'
+      '${loginRefresh ? '?refresh_source=login' : ''}',
     );
     return UserBrokerAccountSnapshot.fromJson(payload);
   }
@@ -568,17 +573,25 @@ class ApiClient {
         : fetchUsPortfolioSummary();
   }
 
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async {
-    final balanceResult =
-        await _fetchKrPortfolioEndpoint('/kis/account/balance');
-    final positionsResult =
-        await _fetchKrPortfolioEndpoint('/kis/account/positions');
-    final ordersResult =
-        await _fetchKrPortfolioEndpoint('/kis/account/open-orders');
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+      {bool loginRefresh = false}) async {
+    final query = loginRefresh ? '?refresh_source=login' : '';
+    final results = await Future.wait([
+      _fetchKrPortfolioEndpoint('/kis/account/balance$query'),
+      _fetchKrPortfolioEndpoint('/kis/account/positions$query'),
+      _fetchKrPortfolioEndpoint('/kis/account/open-orders$query'),
+    ]);
+    final [balanceResult, positionsResult, ordersResult] = results;
 
-    final balance = balanceResult.payload;
-    final positionsPayload = positionsResult.payload;
-    final ordersPayload = ordersResult.payload;
+    Map<String, dynamic>? knownPayload(_KrPortfolioEndpointResult result) {
+      return result.payload?['data_status'] == 'unavailable'
+          ? null
+          : result.payload;
+    }
+
+    final balance = knownPayload(balanceResult);
+    final positionsPayload = knownPayload(positionsResult);
+    final ordersPayload = knownPayload(ordersResult);
 
     final rawPositions =
         positionsPayload?['positions'] as List<dynamic>? ?? const [];
@@ -623,6 +636,13 @@ class ApiClient {
       positionsResult.error,
       ordersResult.error,
     ]);
+    final staleDates = [balance, positionsPayload, ordersPayload]
+        .where((payload) => payload?['data_status'] == 'stale')
+        .map((payload) => DateTime.tryParse(
+            _readNullableString(payload?['last_success_at']) ?? ''))
+        .whereType<DateTime>()
+        .toList()
+      ..sort();
 
     return PortfolioSummary(
       currency: 'KRW',
@@ -661,6 +681,7 @@ class ApiClient {
       kisAuthErrorMessage: authDetails.message,
       nextRefreshAllowedAt: authDetails.nextRefreshAllowedAt,
       tokenExpired: authDetails.tokenExpired,
+      staleAccountSnapshotAt: staleDates.isEmpty ? null : staleDates.first,
     );
   }
 
@@ -695,8 +716,10 @@ class ApiClient {
       final message = _readNullableString(detail['msg1']);
       if (msgCd == null && code != null) msgCd = code;
       if (msg1 == null && message != null) msg1 = message;
-      nextRefreshAllowedAt ??= _readNullableString(detail['next_refresh_allowed_at']);
-      refreshGuardReason ??= _readNullableString(detail['refresh_guard_reason']);
+      nextRefreshAllowedAt ??=
+          _readNullableString(detail['next_refresh_allowed_at']);
+      refreshGuardReason ??=
+          _readNullableString(detail['refresh_guard_reason']);
       tokenExpired = tokenExpired ||
           code == 'EGW00123' ||
           _looksLikeTokenExpired(message) ||
@@ -851,9 +874,10 @@ class ApiClient {
         '/strategy-profiles/$profileId/watchlist-diagnostics');
   }
 
-  Future<Map<String, dynamic>> fetchAutomationProfileGptShadow(
-      int profileId, {required bool userScoped}) {
-    final prefix = userScoped ? '/users/me/automation-profiles' : '/strategy-profiles';
+  Future<Map<String, dynamic>> fetchAutomationProfileGptShadow(int profileId,
+      {required bool userScoped}) {
+    final prefix =
+        userScoped ? '/users/me/automation-profiles' : '/strategy-profiles';
     return _getJsonNoCache('$prefix/$profileId/gpt-shadow');
   }
 

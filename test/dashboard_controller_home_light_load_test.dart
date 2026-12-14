@@ -125,7 +125,8 @@ class _HomeLightApiClient extends ApiClient {
       PortfolioSummary.empty(currency: 'USD');
 
   @override
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async =>
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+          {bool loginRefresh = false}) async =>
       PortfolioSummary.empty(currency: 'KRW');
 
   @override
@@ -137,7 +138,8 @@ class _HomeLightApiClient extends ApiClient {
   @override
   Future<List<TradingLogItem>> fetchAdminAutomationRecentRuns({
     int limit = 20,
-  }) => fetchRecentRuns(limit: limit);
+  }) =>
+      fetchRecentRuns(limit: limit);
 
   @override
   Future<List<TradingLogItem>> fetchRecentRuns({int limit = 20}) async {

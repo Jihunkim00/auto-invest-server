@@ -12,6 +12,8 @@ from app.brokers.kis_request_diagnostics import tracked_kis_call
 from sqlalchemy.orm import Session
 
 from app.brokers.base import KisAuthError, KisConfigurationError
+from app.brokers.kis_balance_coordination import _scope_label
+from app.brokers.kis_request_coordinator import kis_token_lock, request_environment
 from app.config import get_settings
 from app.db.database import SessionLocal
 from app.db.models import BrokerAuthToken
@@ -72,7 +74,15 @@ class KisAuthManager:
         row = self._get_cached_token("approval_key")
         return row.token_value if row else None
 
+    def _token_issue_lock(self, kind):
+        identity = _scope_label(str(self.settings.kis_app_key))
+        return kis_token_lock((request_environment(self.settings.kis_env), identity, kind))
+
     def issue_access_token(self, force_refresh: bool = False) -> KisTokenResult:
+        with self._token_issue_lock("access_token"):
+            return self._issue_access_token(force_refresh)
+
+    def _issue_access_token(self, force_refresh: bool) -> KisTokenResult:
         if not force_refresh:
             cached = self._cached_result("access_token")
             if cached is not None:
@@ -99,6 +109,10 @@ class KisAuthManager:
         )
 
     def issue_approval_key(self, force_refresh: bool = False) -> KisTokenResult:
+        with self._token_issue_lock("approval_key"):
+            return self._issue_approval_key(force_refresh)
+
+    def _issue_approval_key(self, force_refresh: bool) -> KisTokenResult:
         if not force_refresh:
             cached = self._cached_result("approval_key")
             if cached is not None:
@@ -130,9 +144,13 @@ class KisAuthManager:
     def get_valid_access_token(self, force_refresh: bool = False) -> KisTokenResult:
         return self.issue_access_token(force_refresh=force_refresh)
 
-    def refresh_access_token_for_expired_api_token(self) -> KisTokenResult:
-        self.mark_access_token_stale()
-        return self.issue_access_token(force_refresh=True)
+    def refresh_access_token_for_expired_api_token(self, *, rejected_token=None) -> KisTokenResult:
+        with self._token_issue_lock("access_token"):
+            cached = self._cached_result("access_token")
+            if rejected_token and cached and cached.token != rejected_token:
+                return cached
+            self.mark_access_token_stale()
+            return self._issue_access_token(force_refresh=True)
 
     def get_valid_approval_key(self, force_refresh: bool = False) -> KisTokenResult:
         return self.issue_approval_key(force_refresh=force_refresh)

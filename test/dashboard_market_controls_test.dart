@@ -2024,7 +2024,8 @@ class _FakeApiClient extends ApiClient {
       PortfolioSummary.empty(currency: 'USD');
 
   @override
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async =>
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+          {bool loginRefresh = false}) async =>
       PortfolioSummary.empty(currency: 'KRW');
 
   @override

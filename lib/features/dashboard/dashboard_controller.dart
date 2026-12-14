@@ -163,6 +163,8 @@ class DashboardController extends ChangeNotifier {
   final bool _persistProvider;
   final ProviderPreferenceStore _providerPreferenceStore;
   int _providerContextVersion = 0;
+  int? _portfolioRefreshVersion;
+  Future<void>? _portfolioRefreshFuture;
   int _todayAiDecisionRequestVersion = 0;
   int _userAccountContextVersion = 0;
   bool _disposed = false;
@@ -175,6 +177,7 @@ class DashboardController extends ChangeNotifier {
   Future<void>? _regularUserBootstrapFuture;
   Completer<void>? _regularUserContextReadyCompleter;
   Future<void>? _userBrokerAccountsFuture;
+  String? _userBrokerAccountsFutureProvider;
   bool _regularUserHomeContextReady = false;
   bool _regularUserBootstrapComplete = false;
 
@@ -1063,6 +1066,7 @@ class DashboardController extends ChangeNotifier {
         independentLoads.add(loadUserBrokerAccounts(
           restoredCredentials: credentials,
           provider: selectedProviderCode,
+          loginRefresh: true,
         ));
       }
       await Future.wait(independentLoads);
@@ -1209,9 +1213,26 @@ class DashboardController extends ChangeNotifier {
     bool silent = false,
     String? provider,
     List<UserBrokerCredential>? restoredCredentials,
+    bool loginRefresh = false,
   }) {
     final existing = _userBrokerAccountsFuture;
-    if (existing != null) return existing;
+    final requested = provider?.trim().toLowerCase();
+    if (existing != null) {
+      if (_userBrokerAccountsFutureProvider == null ||
+          _userBrokerAccountsFutureProvider == requested) {
+        return existing;
+      }
+      final context = _userAccountContextVersion;
+      return existing.then<void>((_) async {
+        if (_disposed || context != _userAccountContextVersion) return;
+        await loadUserBrokerAccounts(
+          silent: silent,
+          provider: requested,
+          restoredCredentials: restoredCredentials,
+          loginRefresh: loginRefresh,
+        );
+      });
+    }
     if (_authenticatedRegularUserScope != null &&
         !_regularUserHomeContextReady) {
       final contextReady = _regularUserContextReadyCompleter;
@@ -1222,6 +1243,7 @@ class DashboardController extends ChangeNotifier {
           silent: silent,
           provider: provider,
           restoredCredentials: restoredCredentials,
+          loginRefresh: loginRefresh,
         );
       });
     }
@@ -1238,12 +1260,15 @@ class DashboardController extends ChangeNotifier {
       provider: provider,
       restoredCredentials: restoredCredentials,
       contextVersion: contextVersion,
+      loginRefresh: loginRefresh,
     ).whenComplete(() {
       if (identical(_userBrokerAccountsFuture, tracked)) {
         _userBrokerAccountsFuture = null;
+        _userBrokerAccountsFutureProvider = null;
       }
     });
     _userBrokerAccountsFuture = tracked;
+    _userBrokerAccountsFutureProvider = requested;
     return tracked;
   }
 
@@ -1254,6 +1279,7 @@ class DashboardController extends ChangeNotifier {
     required String? provider,
     required List<UserBrokerCredential>? restoredCredentials,
     required int contextVersion,
+    required bool loginRefresh,
   }) async {
     final providers = provider == null
         ? const ['kis', 'alpaca']
@@ -1293,6 +1319,7 @@ class DashboardController extends ChangeNotifier {
             item,
             configuredProviders.contains(item),
             contextVersion: contextVersion,
+            loginRefresh: loginRefresh,
           ),
       ]);
     } catch (error) {
@@ -1315,6 +1342,7 @@ class DashboardController extends ChangeNotifier {
     String provider,
     bool configured, {
     required int contextVersion,
+    required bool loginRefresh,
   }) async {
     final normalizedProvider = provider.trim().toLowerCase();
     if (normalizedProvider != 'kis' && normalizedProvider != 'alpaca') {
@@ -1344,14 +1372,27 @@ class DashboardController extends ChangeNotifier {
       return;
     }
 
+    const deadline = Duration(seconds: 16);
+    const retryDelay = Duration(milliseconds: 300);
+    final elapsed = Stopwatch()..start();
     for (var attempt = 0; attempt < 2; attempt += 1) {
       try {
-        final request =
-            apiClient.getMyBrokerAccountSnapshot(normalizedProvider);
+        final remaining = deadline - elapsed.elapsed;
+        if (normalizedProvider == 'kis' && remaining <= Duration.zero) {
+          throw TimeoutException('KIS account refresh deadline exceeded');
+        }
+        final request = apiClient.getMyBrokerAccountSnapshot(
+          normalizedProvider,
+          loginRefresh: loginRefresh,
+        );
         final snapshot = normalizedProvider == 'kis'
-            ? await request.timeout(const Duration(seconds: 15))
+            ? await request.timeout(remaining)
             : await request;
         if (contextVersion != _userAccountContextVersion) return;
+        if (snapshot.isUnavailable) {
+          _setUserAccountFailure(normalizedProvider, 'broker_unavailable');
+          return;
+        }
         if (normalizedProvider == 'kis') {
           kisUserAccount = snapshot;
           kisUserAccountError = null;
@@ -1365,10 +1406,11 @@ class DashboardController extends ChangeNotifier {
       } catch (error) {
         if (contextVersion != _userAccountContextVersion) return;
         if (attempt == 0 &&
+            elapsed.elapsed + retryDelay < deadline &&
             _isRetryableUserAccountRead(normalizedProvider, error)) {
           _setUserAccountRetrying(normalizedProvider);
           if (!_disposed) notifyListeners();
-          await Future<void>.delayed(const Duration(milliseconds: 300));
+          await Future<void>.delayed(retryDelay);
           if (contextVersion != _userAccountContextVersion) return;
           continue;
         }
@@ -1384,6 +1426,9 @@ class DashboardController extends ChangeNotifier {
   bool _isRetryableUserAccountRead(String provider, Object error) {
     if (provider != 'kis') return false;
     if (error is ApiRequestException) {
+      if (_userBrokerErrorCode(error) == 'broker_authentication_failed') {
+        return false;
+      }
       return const {500, 502, 503, 504}.contains(error.statusCode);
     }
     return error is TimeoutException || error is http.ClientException;
@@ -1549,7 +1594,7 @@ class DashboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> load() async {
+  Future<void> load({bool loginRefresh = false}) async {
     final sessionGeneration = _authSessionGeneration;
     // Refresh the analysis independently: another dashboard endpoint failing
     // must not leave an old decision looking like the current result.
@@ -1590,7 +1635,7 @@ class DashboardController extends ChangeNotifier {
       if (!_isCurrentAuthSession(sessionGeneration)) return;
       await loadMarketWatchlists();
       if (!_isCurrentAuthSession(sessionGeneration)) return;
-      await _refreshPortfolioSummaries();
+      await _refreshPortfolioSummaries(loginRefresh: loginRefresh);
       if (!_isCurrentAuthSession(sessionGeneration)) return;
       _rebuildPortfolioManagementItems();
       try {
@@ -6504,7 +6549,8 @@ class DashboardController extends ChangeNotifier {
 
   Future<ActionResult> prepareKisManualSellFromManagedPosition(
     ManagedPosition position,
-  ) => prepareKisManualSellFromSymbol(position.symbol);
+  ) =>
+      prepareKisManualSellFromSymbol(position.symbol);
 
   Future<ActionResult> prepareKisManualSellFromSymbol(String rawSymbol) async {
     final symbol = normalizeKrSymbol(rawSymbol);
@@ -8209,17 +8255,35 @@ class DashboardController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshPortfolioSummaries({int? contextVersion}) async {
+  Future<void> _refreshPortfolioSummaries(
+      {int? contextVersion, bool loginRefresh = false}) {
     final version = contextVersion ?? _providerContextVersion;
+    if (version != _providerContextVersion) return Future<void>.value();
+    final pending = _portfolioRefreshFuture;
+    if (pending != null && _portfolioRefreshVersion == version) return pending;
+    _portfolioRefreshVersion = version;
+    late final Future<void> refresh;
+    refresh = _loadPortfolioSummaries(version, loginRefresh: loginRefresh)
+        .whenComplete(() {
+      if (identical(_portfolioRefreshFuture, refresh)) {
+        _portfolioRefreshFuture = null;
+      }
+    });
+    _portfolioRefreshFuture = refresh;
+    return refresh;
+  }
+
+  Future<void> _loadPortfolioSummaries(int version,
+      {required bool loginRefresh}) async {
     final provider = selectedProvider;
-    if (version != _providerContextVersion) return;
     portfolioLoading = true;
     portfolioLoadError = null;
     notifyListeners();
     try {
       if (provider == SelectedProvider.kis) {
         usPortfolioSummary = PortfolioSummary.empty(currency: 'USD');
-        await _refreshKrPortfolioSummary(contextVersion: version);
+        await _refreshKrPortfolioSummary(
+            contextVersion: version, loginRefresh: loginRefresh);
       } else {
         krPortfolioSummary = PortfolioSummary.empty(currency: 'KRW');
         kisManagedPositions = const [];
@@ -8253,9 +8317,11 @@ class DashboardController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshKrPortfolioSummary({required int contextVersion}) async {
+  Future<void> _refreshKrPortfolioSummary(
+      {required int contextVersion, bool loginRefresh = false}) async {
     try {
-      final summary = await apiClient.fetchKrPortfolioSummary();
+      final summary =
+          await apiClient.fetchKrPortfolioSummary(loginRefresh: loginRefresh);
       if (contextVersion != _providerContextVersion ||
           selectedProvider != SelectedProvider.kis) {
         return;

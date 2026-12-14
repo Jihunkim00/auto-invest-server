@@ -30,6 +30,7 @@ class PortfolioSummary {
     this.kisAuthErrorMessage,
     this.nextRefreshAllowedAt,
     this.tokenExpired = false,
+    this.staleAccountSnapshotAt,
   });
 
   factory PortfolioSummary.empty({
@@ -54,6 +55,8 @@ class PortfolioSummary {
         positions: [],
         pendingOrders: [],
         cashKnown: cashKnown,
+        marketValueKnown: !positionsUnavailable,
+        unrealizedPlKnown: !positionsUnavailable,
         balanceUnavailable: balanceUnavailable,
         positionsUnavailable: positionsUnavailable,
         openOrdersUnavailable: openOrdersUnavailable,
@@ -205,6 +208,7 @@ class PortfolioSummary {
       balanceUnavailable: !snapshot.connected,
       positionsUnavailable: !snapshot.connected,
       openOrdersUnavailable: !snapshot.connected,
+      staleAccountSnapshotAt: snapshot.isStale ? snapshot.fetchedAt : null,
     );
   }
 
@@ -216,6 +220,7 @@ class PortfolioSummary {
   final double totalUnrealizedPl;
   final double totalUnrealizedPlpc;
   final double cash;
+  final DateTime? staleAccountSnapshotAt;
   final List<PositionSummary> positions;
   final List<PendingOrderSummary> pendingOrders;
   final double? totalAssetValue;

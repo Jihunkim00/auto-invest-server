@@ -275,7 +275,10 @@ class _ExistingAutoInvestHomeState extends State<_ExistingAutoInvestHome> {
     super.initState();
     if (widget.loadOnMount) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(widget.controller.load());
+        if (mounted) {
+          unawaited(
+              widget.controller.load(loginRefresh: widget.onLogout != null));
+        }
       });
     }
   }

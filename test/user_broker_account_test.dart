@@ -472,8 +472,9 @@ class _UserAccountApi extends ApiClient {
 
   @override
   Future<UserBrokerAccountSnapshot> getMyBrokerAccountSnapshot(
-    String provider,
-  ) async {
+    String provider, {
+    bool loginRefresh = false,
+  }) async {
     snapshotProviders.add(provider);
     return snapshots[provider]!;
   }

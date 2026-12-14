@@ -430,7 +430,9 @@ class _NoopApiClient extends ApiClient {
   Future<PortfolioSummary> fetchUsPortfolioSummary() async => usSummary;
 
   @override
-  Future<PortfolioSummary> fetchKrPortfolioSummary() async => krSummary;
+  Future<PortfolioSummary> fetchKrPortfolioSummary(
+          {bool loginRefresh = false}) async =>
+      krSummary;
 
   @override
   Future<PortfolioSummary> fetchPortfolioSummaryForMarket(String market) {
