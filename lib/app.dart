@@ -13,6 +13,7 @@ import 'features/auth/auth_gate.dart';
 import 'features/automation_profile/automation_profile_screen.dart';
 import 'features/dashboard/dashboard_controller.dart';
 import 'features/home/home_screen.dart';
+import 'features/settings/settings_screen.dart';
 import 'features/user/user_home_screen.dart';
 import 'features/user/user_assets_screen.dart';
 import 'features/user/user_settings_screen.dart';
@@ -129,6 +130,7 @@ class _RoleAwareAuthenticatedHome extends StatelessWidget {
     if (user.role == 'admin') {
       return _ExistingAutoInvestHome(
         controller: controller,
+        accountName: user.username,
         onLogout: onLogout,
         loadOnMount: true,
       );
@@ -170,14 +172,15 @@ class _RegularUserHomeState extends State<_RegularUserHome> {
           apiClient: widget.apiClient,
           user: widget.user,
           onLogout: () => widget.onLogout(context),
-          onBrokerConnectionChanged: (_) =>
-              widget.controller.refreshUserBrokerAccounts(),
+          onBrokerConnectionChanged: (provider) =>
+              widget.controller.refreshChangedUserBrokerConnection(provider),
+          onTradingSettingsLoaded:
+              widget.controller.applyUserHomeTradingSettings,
+          languageSettings:
+              AppLanguageSettingsCard(controller: widget.controller),
         ),
       ),
     );
-    if (mounted) {
-      await widget.controller.refreshUserBrokerAccounts();
-    }
   }
 
   Future<void> _openAutomationProfile(BuildContext context) async {
@@ -187,6 +190,8 @@ class _RegularUserHomeState extends State<_RegularUserHome> {
           apiClient: widget.apiClient,
           appLanguage: widget.controller.appLanguage,
           userScoped: true,
+          onProfilesLoaded: (profiles) => widget.controller
+              .applyHomeAutomationProfiles(profiles, userScoped: true),
           onUserSettingsSaved: () async {
             if (mounted) {
               setState(() => _userHomeRevision += 1);
@@ -215,6 +220,7 @@ class _RegularUserHomeState extends State<_RegularUserHome> {
             user: widget.user,
             onOpenSettings: () => _openSettings(context),
             onOpenAutomationProfile: () => _openAutomationProfile(context),
+            onOpenAssets: () => setState(() => _index = 2),
           ),
           AiScreen(
             controller: widget.controller,
@@ -223,6 +229,7 @@ class _RegularUserHomeState extends State<_RegularUserHome> {
           UserAssetsScreen(
             key: const ValueKey('user-assets-screen'),
             controller: widget.controller,
+            active: _index == 2,
           ),
         ],
       ),
@@ -256,10 +263,12 @@ class _ExistingAutoInvestHome extends StatefulWidget {
     required this.controller,
     required this.loadOnMount,
     this.onLogout,
+    this.accountName,
   });
 
   final DashboardController controller;
   final bool loadOnMount;
+  final String? accountName;
   final Future<void> Function(BuildContext originContext)? onLogout;
 
   @override
@@ -295,6 +304,7 @@ class _ExistingAutoInvestHomeState extends State<_ExistingAutoInvestHome> {
         builder: (_) => AdminScreen(
           controller: widget.controller,
           onLogout: onLogout,
+          accountName: widget.accountName,
         ),
       ),
     );
@@ -306,6 +316,8 @@ class _ExistingAutoInvestHomeState extends State<_ExistingAutoInvestHome> {
         builder: (_) => AutomationProfileScreen(
           apiClient: widget.controller.apiClient,
           appLanguage: widget.controller.appLanguage,
+          onProfilesLoaded: (profiles) => widget.controller
+              .applyHomeAutomationProfiles(profiles, userScoped: false),
         ),
       ),
     );
@@ -321,18 +333,15 @@ class _ExistingAutoInvestHomeState extends State<_ExistingAutoInvestHome> {
           children: [
             HomeScreen(
               controller: controller,
+              accountName: widget.accountName,
               onOpenAdmin: () => _openAdmin(appContext),
+              onOpenAssets: () => _selectTab(2),
               onOpenAutomationProfile: () => _openAutomationProfile(appContext),
             ),
-            AiScreen(
-              controller: controller,
-              onOpenAdmin: () => _openAdmin(appContext),
-            ),
+            AiScreen(controller: controller),
             AssetsScreen(
               controller: controller,
-              onLogout: widget.onLogout == null
-                  ? null
-                  : () => widget.onLogout!(appContext),
+              active: _index == 2,
             ),
           ],
         ),

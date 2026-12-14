@@ -14,12 +14,16 @@ class UserSettingsScreen extends StatefulWidget {
     required this.user,
     required this.onLogout,
     this.onBrokerConnectionChanged,
+    this.onTradingSettingsLoaded,
+    this.languageSettings,
   });
 
   final ApiClient apiClient;
   final AuthUser user;
   final Future<void> Function() onLogout;
   final Future<void> Function(String provider)? onBrokerConnectionChanged;
+  final ValueChanged<Map<String, dynamic>>? onTradingSettingsLoaded;
+  final Widget? languageSettings;
 
   @override
   State<UserSettingsScreen> createState() => _UserSettingsScreenState();
@@ -237,9 +241,11 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final ko = Localizations.localeOf(context).languageCode == 'ko' ||
+        widget.languageSettings == null;
     return Scaffold(
       key: const ValueKey('user-settings-screen'),
-      appBar: AppBar(title: const Text('\uC124\uC815')),
+      appBar: AppBar(title: Text(ko ? '설정' : 'Settings')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -297,7 +303,10 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                _UserTradingSettingsCard(apiClient: widget.apiClient),
+                _UserTradingSettingsCard(
+                  apiClient: widget.apiClient,
+                  onLoaded: widget.onTradingSettingsLoaded,
+                ),
                 const SizedBox(height: 12),
                 _UserBrokerConnectionsCard(
                   apiClient: widget.apiClient,
@@ -363,6 +372,10 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                if (widget.languageSettings case final languageSettings?) ...[
+                  languageSettings,
+                  const SizedBox(height: 12),
+                ],
                 Card(
                   key: const ValueKey('user-account-actions-card'),
                   child: Padding(
@@ -375,13 +388,13 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> {
                           key: const ValueKey('user-change-password-button'),
                           onPressed: _changePassword,
                           icon: const Icon(Icons.lock_reset_outlined),
-                          label: const Text('비밀번호 변경'),
+                          label: Text(ko ? '비밀번호 변경' : 'Change password'),
                         ),
                         FilledButton.icon(
                           key: const ValueKey('user-logout-button'),
                           onPressed: widget.onLogout,
                           icon: const Icon(Icons.logout),
-                          label: const Text('로그아웃'),
+                          label: Text(ko ? '로그아웃' : 'Log out'),
                         ),
                       ],
                     ),
@@ -394,9 +407,10 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> {
 }
 
 class _UserTradingSettingsCard extends StatefulWidget {
-  const _UserTradingSettingsCard({required this.apiClient});
+  const _UserTradingSettingsCard({required this.apiClient, this.onLoaded});
 
   final ApiClient apiClient;
+  final ValueChanged<Map<String, dynamic>>? onLoaded;
 
   @override
   State<_UserTradingSettingsCard> createState() =>
@@ -453,6 +467,7 @@ class _UserTradingSettingsCardState extends State<_UserTradingSettingsCard> {
         _openPositions.text = '${values['max_open_positions'] ?? 1}';
         _loading = false;
       });
+      widget.onLoaded?.call(values);
       return true;
     } catch (error) {
       if (!mounted) return false;

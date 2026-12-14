@@ -312,6 +312,7 @@ void main() {
           body: SettingsScreen(
             controller: controller,
             onLogout: () async {},
+            accountName: 'admin',
           ),
         ),
       ),

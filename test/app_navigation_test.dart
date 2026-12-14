@@ -30,7 +30,7 @@ void main() {
     );
 
     expect(find.text('AI 도우미'), findsOneWidget);
-    expect(find.text('자산'), findsOneWidget);
+    expect(find.text('자산'), findsWidgets);
     expect(find.byKey(const ValueKey('home-open-admin')), findsOneWidget);
     expect(find.text('Watchlist'), findsNothing);
     expect(find.text('Manual'), findsNothing);
@@ -50,10 +50,10 @@ void main() {
     expect(find.byKey(const ValueKey('ai-v2-welcome-card')), findsOneWidget);
     expect(find.byKey(const ValueKey('ai-quick-종목 분석')), findsOneWidget);
 
-    await tester.tap(find.text('자산'));
+    await tester.tap(find.byIcon(Icons.account_balance_wallet_outlined));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('assets-summary-card')), findsOneWidget);
-    expect(find.byKey(const ValueKey('assets-open-admin')), findsOneWidget);
+    expect(find.byKey(const ValueKey('assets-open-admin')), findsNothing);
   });
 
   testWidgets('Assets does not show zero for unavailable KIS holdings',
@@ -71,13 +71,14 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: AutoInvestApp(controller: controller)),
     );
-    await tester.tap(find.text('자산'));
+    await tester.tap(find.byKey(const ValueKey('home-open-assets')));
     await tester.pumpAndSettle();
 
-    expect(find.text('KRW · 보유 종목 조회 불가'), findsOneWidget);
-    expect(find.text('KRW · 0개 보유'), findsNothing);
+    expect(find.text('보유 종목을 조회할 수 없습니다.'), findsOneWidget);
+    expect(find.text('보유 종목 없음'), findsNothing);
     expect(find.text('₩0'), findsNothing);
-    expect(find.text('Unavailable'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('assets-snapshot-warning')), findsOneWidget);
   });
 
   testWidgets('Admin keeps legacy operational screens accessible',
@@ -93,11 +94,7 @@ void main() {
 
     expect(find.text('관리자 도구'), findsOneWidget);
     expect(find.byKey(const ValueKey('admin-open-test4')), findsNothing);
-    for (final key in [
-      'admin-open-logs',
-      'admin-open-settings',
-      'admin-advanced-tools'
-    ]) {
+    for (final key in ['admin-open-settings', 'admin-advanced-tools']) {
       final entry = find.byKey(ValueKey(key));
       await tester.scrollUntilVisible(entry, 350,
           scrollable: find.byType(Scrollable).last);
@@ -106,6 +103,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('admin-advanced-tools')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('admin-open-test4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('admin-open-logs')), findsOneWidget);
     expect(find.byKey(const ValueKey('admin-open-decision-review')),
         findsOneWidget);
   });

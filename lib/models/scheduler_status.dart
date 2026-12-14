@@ -1,3 +1,5 @@
+import 'automation_strategy_profile.dart';
+
 class SchedulerStatus {
   const SchedulerStatus({
     required this.runtimeSchedulerEnabled,
@@ -42,6 +44,9 @@ class SchedulerStatus {
     this.lastProfileRunAt,
     this.lastProfileRunResult,
     this.nextProfileRunAt,
+    this.activeProfile,
+    this.canonicalSchedulerActive,
+    this.dailyOrderLimit,
   });
 
   factory SchedulerStatus.fromJson(Map<String, dynamic> json) {
@@ -93,32 +98,50 @@ class SchedulerStatus {
       dailyOrderCount: _readInt(json['daily_order_count'], 0),
       activePositionCount: _readInt(json['active_position_count'], 0),
       warningMessage: _readString(json['warning_message'], ''),
-      schedulerEngineRunning: _readBool(json['scheduler_engine_running']) ?? false,
-      schedulerHealthStatus: _readString(json['scheduler_health_status'], 'unknown'),
+      schedulerEngineRunning:
+          _readBool(json['scheduler_engine_running']) ?? false,
+      schedulerHealthStatus:
+          _readString(json['scheduler_health_status'], 'unknown'),
       schedulerStartedAt: _readNullableString(json['scheduler_started_at']),
-      schedulerLastHeartbeatAt: _readNullableString(json['scheduler_last_heartbeat_at']),
+      schedulerLastHeartbeatAt:
+          _readNullableString(json['scheduler_last_heartbeat_at']),
       schedulerLastTickAt: _readNullableString(json['scheduler_last_tick_at']),
       schedulerLastError: _readNullableString(json['scheduler_last_error']),
       activeProfileKey: _readNullableString(json['active_profile_key']),
       activeProfileName: _readNullableString(json['active_profile_name']),
-      activeProfileProvider: _readString(json['active_profile_provider'], 'kis'),
+      activeProfileProvider:
+          _readString(json['active_profile_provider'], 'kis'),
       activeProfileMarket: _readString(json['active_profile_market'], 'KR'),
       selectedProfileName: _readNullableString(json['selected_profile_name']),
-      selectedProfileStatus: _readNullableString(json['selected_profile_status']),
-      selectedProfileProvider: _readString(json['selected_profile_provider'], 'kis'),
+      selectedProfileStatus:
+          _readNullableString(json['selected_profile_status']),
+      selectedProfileProvider:
+          _readString(json['selected_profile_provider'], 'kis'),
       selectedProfileMarket: _readString(json['selected_profile_market'], 'KR'),
-      selectedProfileStartDate: _readNullableString(json['selected_profile_start_date']),
-      selectedProfileEndDate: _readNullableString(json['selected_profile_end_date']),
+      selectedProfileStartDate:
+          _readNullableString(json['selected_profile_start_date']),
+      selectedProfileEndDate:
+          _readNullableString(json['selected_profile_end_date']),
       profileAnalysisTimes: _readStringList(json['profile_analysis_times']),
-      effectiveProfileAnalysisTimes: _readStringList(json['effective_profile_analysis_times']),
+      effectiveProfileAnalysisTimes:
+          _readStringList(json['effective_profile_analysis_times']),
       profileStopLossPct: _readNullableDouble(json['profile_stop_loss_pct']),
-      profileTakeProfitPct: _readNullableDouble(json['profile_take_profit_pct']),
-      profileSchedulerEnabled: _readBool(json['profile_scheduler_enabled']) ?? false,
+      profileTakeProfitPct:
+          _readNullableDouble(json['profile_take_profit_pct']),
+      profileSchedulerEnabled:
+          _readBool(json['profile_scheduler_enabled']) ?? false,
       automationEnabled: _readBool(json['automation_enabled']) ?? false,
       runtimeAuthorized: _readBool(json['runtime_authorized']) ?? false,
       lastProfileRunAt: _readNullableString(json['last_profile_run_at']),
-      lastProfileRunResult: _readNullableString(json['last_profile_run_result']),
+      lastProfileRunResult:
+          _readNullableString(json['last_profile_run_result']),
       nextProfileRunAt: _readNullableString(json['next_profile_run_at']),
+      activeProfile: json['active_profile'] is Map
+          ? AutomationStrategyProfile.fromJson(
+              Map<String, dynamic>.from(json['active_profile'] as Map))
+          : null,
+      canonicalSchedulerActive: _readBool(json['canonical_scheduler_active']),
+      dailyOrderLimit: _readNullableInt(json['daily_order_limit']),
     );
   }
 
@@ -195,6 +218,9 @@ class SchedulerStatus {
   final String? lastProfileRunAt;
   final String? lastProfileRunResult;
   final String? nextProfileRunAt;
+  final AutomationStrategyProfile? activeProfile;
+  final bool? canonicalSchedulerActive;
+  final int? dailyOrderLimit;
 
   String get modeLabel {
     if (displayModeLabel.trim().isNotEmpty) return displayModeLabel;
@@ -208,7 +234,11 @@ class SchedulerStatus {
 
   bool get schedulerHeartbeatHealthy {
     final raw = schedulerLastHeartbeatAt;
-    if (!schedulerEngineRunning || raw == null || schedulerHealthStatus != 'healthy') return false;
+    if (!schedulerEngineRunning ||
+        raw == null ||
+        schedulerHealthStatus != 'healthy') {
+      return false;
+    }
     final heartbeat = DateTime.tryParse(raw);
     if (heartbeat == null) return false;
     return DateTime.now().toUtc().difference(heartbeat.toUtc()).inSeconds < 90;

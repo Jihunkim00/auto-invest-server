@@ -22,10 +22,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('home-open-settings')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('home-open-automation-profile')),
-      findsOneWidget,
-    );
     expect(find.byKey(const ValueKey('home-open-admin')), findsNothing);
     expect(find.byType(NavigationDestination), findsNWidgets(3));
     expect(
@@ -83,6 +79,7 @@ void main() {
           )
           .first,
     );
+    await tester.ensureVisible(automationButton);
     await tester.tap(automationButton);
     await tester.pumpAndSettle();
     expect(

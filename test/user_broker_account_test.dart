@@ -53,19 +53,8 @@ void main() {
     expect(find.text('\u20A91,050,000'), findsOneWidget);
     expect(
         find.byKey(const ValueKey('home-operation-mode-card')), findsOneWidget);
-    final positions = find.byKey(const ValueKey('home-positions-card'));
-    await tester.scrollUntilVisible(
-      positions,
-      500,
-      scrollable: find
-          .byWidgetPredicate(
-            (widget) => widget is Scrollable,
-          )
-          .first,
-    );
-    await tester.pumpAndSettle();
-    expect(positions, findsOneWidget);
-    expect(find.textContaining('005930'), findsWidgets);
+    expect(find.textContaining('005930'), findsNothing);
+    expect(find.text('user01 · PAPER'), findsOneWidget);
     expect(find.byKey(const ValueKey('home-open-admin')), findsNothing);
 
     final destinations = tester
@@ -100,16 +89,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('user-assets-screen')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('portfolio_snapshot_section')),
-      findsOneWidget,
-    );
-    expect(find.text('\uC790\uC0B0 \uD604\uD669'), findsOneWidget);
-    expect(find.text('\uBBF8\uCCB4\uACB0 \uC8FC\uBB38'), findsOneWidget);
-    expect(find.text('\uCD1D\uC790\uC0B0'), findsOneWidget);
-    expect(find.text('\uC608\uC218\uAE08'), findsOneWidget);
-    expect(find.text('\uB9E4\uC218\uAC00\uB2A5\uAE08\uC561'), findsOneWidget);
-    expect(find.text('\uD3C9\uAC00\uC190\uC775'), findsWidgets);
+    expect(find.byKey(const ValueKey('assets-summary-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('asset-holding-005930')), findsOneWidget);
+    expect(find.text('현금 잔액'), findsOneWidget);
+    expect(find.text('평가손익'), findsWidgets);
+    expect(api.snapshotProviders, ['kis']);
     expect(find.text('Prepare Manual Sell Ticket'), findsNothing);
     expect(find.text('Submit'), findsNothing);
     expect(find.text('Cancel'), findsNothing);
@@ -310,10 +294,10 @@ void main() {
       MaterialApp(home: UserAssetsScreen(controller: controller)),
     );
 
-    expect(find.text('\uC5F0\uACB0\uB428'), findsOneWidget);
-    expect(find.text('\u20A91,050,000'), findsOneWidget);
-    expect(find.text('005930'), findsOneWidget);
-    expect(find.text('\uBBF8\uCCB4\uACB0 \uC8FC\uBB38'), findsOneWidget);
+    expect(find.text('KIS / KR · PAPER · KRW'), findsOneWidget);
+    expect(find.text('₩1,050,000'), findsOneWidget);
+    expect(find.byKey(const ValueKey('asset-holding-005930')), findsOneWidget);
+    expect(find.byKey(const ValueKey('assets-open-orders')), findsNothing);
     expect(find.text('Prepare Manual Sell Ticket'), findsNothing);
     expect(find.text('Submit'), findsNothing);
     expect(find.text('Cancel'), findsNothing);
@@ -333,22 +317,18 @@ void main() {
         environment: 'paper',
       ),
     ];
+    controller.selectedProvider = SelectedProvider.alpaca;
     controller.alpacaUserAccount = _alpacaSnapshot();
     controller.alpacaUserAccountLoading = false;
 
     await tester.pumpWidget(
       MaterialApp(home: UserAssetsScreen(controller: controller)),
     );
-    await tester.tap(
-      find.byKey(const ValueKey('broker-option-alpaca-label')),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Alpaca / \uBBF8\uAD6D \uACC4\uC88C'), findsOneWidget);
+    expect(find.text('Alpaca / US · PAPER · USD'), findsOneWidget);
     expect(find.text(r'$1,200.00'), findsWidgets);
     expect(find.text(r'$500.00'), findsWidgets);
     expect(find.text(r'+$200.00'), findsWidgets);
-    expect(find.text('\uB9E4\uC218'), findsOneWidget);
+    expect(find.byKey(const ValueKey('assets-open-orders')), findsNothing);
     expect(find.text('Prepare Manual Sell Ticket'), findsNothing);
     controller.dispose();
   });

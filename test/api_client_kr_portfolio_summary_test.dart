@@ -7,6 +7,24 @@ import 'package:http/testing.dart';
 import 'package:auto_invest_dashboard/core/network/api_client.dart';
 
 void main() {
+  test('missing KIS position and order arrays stay unavailable', () async {
+    final client = ApiClient(client: MockClient((request) async {
+      final balance = request.url.path == '/kis/account/balance';
+      return http.Response(
+        jsonEncode(
+            balance ? {'cash': 0, 'total_asset_value': 0} : {'count': 0}),
+        200,
+      );
+    }));
+
+    final summary = await client.fetchKrPortfolioSummary();
+    expect(summary.positionsUnavailable, isTrue);
+    expect(summary.openOrdersUnavailable, isTrue);
+    expect(summary.marketValueKnown, isFalse);
+    expect(summary.cashBalance, 0);
+    expect(summary.totalAssetValue, 0);
+  });
+
   test('fetchKrPortfolioSummary maps normalized KIS asset fields semantically',
       () async {
     final client = ApiClient(

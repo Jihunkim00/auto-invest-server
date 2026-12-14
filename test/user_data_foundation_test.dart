@@ -71,15 +71,11 @@ void main() {
 
     expect(find.byKey(const ValueKey('user-home-screen')), findsOneWidget);
     expect(find.byKey(const ValueKey('home-open-settings')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('home-open-automation-profile')),
-      findsOneWidget,
-    );
     expect(find.text('AI 도우미'), findsAtLeastNWidgets(1));
     expect(find.text('\uC790\uC0B0'), findsAtLeastNWidgets(1));
     expect(find.byKey(const ValueKey('home-open-admin')), findsNothing);
 
-    await tester.tap(find.byIcon(Icons.account_balance_wallet_outlined));
+    await tester.tap(find.byKey(const ValueKey('home-open-assets')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('user-assets-screen')), findsOneWidget);
   });

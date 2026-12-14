@@ -20,11 +20,13 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
     required this.controller,
     this.nowKst,
     this.userScoped = false,
+    this.compact = false,
   });
 
   final DashboardController controller;
   final DateTime Function()? nowKst;
   final bool userScoped;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -32,8 +34,10 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
         controller.todayAiDecisionsRequested ||
         controller.todayAiDecisionsLoaded ||
         controller.todayAiDecisionsError != null) {
-      return _TodayDecisionSurface(controller: controller, nowKst: nowKst);
+      return _TodayDecisionSurface(
+          controller: controller, nowKst: nowKst, compact: compact);
     }
+    final ko = controller.strings.isKorean;
     final candidates = _latestCandidates(controller);
     final candidate = candidates.isEmpty ? null : candidates.first;
     final symbol = candidate?.symbol.isNotEmpty == true
@@ -47,7 +51,7 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
 
     return Semantics(
       button: true,
-      label: '최신 AI 판단 상세 보기',
+      label: ko ? '최신 AI 판단 상세 보기' : 'View the latest AI decision',
       child: Align(
         alignment: Alignment.topLeft,
         heightFactor: 1,
@@ -79,10 +83,11 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            const Expanded(
+                            Expanded(
                               child: Text(
-                                '최신 AI 판단',
-                                style: TextStyle(fontWeight: FontWeight.w800),
+                                ko ? '최신 AI 판단' : 'Latest AI decision',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800),
                               ),
                             ),
                             if (time != null)
@@ -135,14 +140,17 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
 class _TodayDecisionSurface extends StatelessWidget {
   const _TodayDecisionSurface({
     required this.controller,
+    required this.compact,
     this.nowKst,
   });
 
   final DashboardController controller;
+  final bool compact;
   final DateTime Function()? nowKst;
 
   @override
   Widget build(BuildContext context) {
+    final ko = controller.strings.isKorean;
     final feed = controller.todayAiDecisions;
     final slots = feed.slots;
     final executed = feed.executedSlots;
@@ -152,8 +160,43 @@ class _TodayDecisionSurface extends StatelessWidget {
       ...feed.executionHistory,
     ];
     final upcoming = slots.where((slot) => slot != latest && slot.isPending);
-    final message = controller.todayAiDecisionsError ??
-        (slots.isEmpty ? '오늘의 프로필 슬롯 결과가 없습니다.' : null);
+    final message = controller.todayAiDecisionsError != null
+        ? (ko
+            ? controller.todayAiDecisionsError
+            : 'AI decisions are unavailable.')
+        : slots.isEmpty
+            ? (ko ? '오늘의 프로필 슬롯 결과가 없습니다.' : 'No profile decisions today.')
+            : null;
+    final extra = <Widget>[
+      if (CV3ShadowResult.slotStatus(feed.shadowAnalysisStatus)
+          case final status?)
+        Text(status),
+      if (feed.cV3Shadow.isNotEmpty)
+        ExpansionTile(
+          key: const ValueKey('home-c-v3-shadow'),
+          tilePadding: EdgeInsets.zero,
+          title: Text(ko ? 'C V3 섀도 분석' : 'Pattern C V3 shadow analysis'),
+          children: [
+            for (final row in feed.cV3Shadow) CV3ShadowResult(row: row),
+          ],
+        ),
+      if (controller.todayAiDecisionsLoaded &&
+          message == null &&
+          previous.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text(ko ? '이전 슬롯 실행 이력' : 'Previous slots'),
+        for (final slot in previous)
+          _TodayDecisionSlot(controller: controller, slot: slot),
+      ],
+      if (controller.todayAiDecisionsLoaded &&
+          message == null &&
+          upcoming.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text(ko ? '예정된 분석' : 'Upcoming analyses'),
+        for (final slot in upcoming)
+          _TodayDecisionSlot(controller: controller, slot: slot),
+      ],
+    ];
     return SectionCard(
       key: const ValueKey('home-latest-ai-decision-card-surface'),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -164,41 +207,35 @@ class _TodayDecisionSurface extends StatelessWidget {
             children: [
               const Icon(Icons.auto_awesome_outlined, size: 20),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  '오늘의 AI 판단',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                  ko
+                      ? (compact ? '최신 AI 판단' : '오늘의 AI 판단')
+                      : 'Latest AI decision',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
-              if (feed.profileName?.trim().isNotEmpty == true)
-                Text(
-                  feed.profileName!,
-                  style: const TextStyle(color: Colors.white60, fontSize: 12),
+              if (!compact && feed.profileName?.trim().isNotEmpty == true)
+                Flexible(
+                  child: Text(
+                    feed.profileName!,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                  ),
                 ),
             ],
           ),
           const SizedBox(height: 6),
-          if (feed.tradeDateKst.isNotEmpty)
+          if (!compact && feed.tradeDateKst.isNotEmpty)
             Text('${feed.tradeDateKst} · KST',
                 style: const TextStyle(color: Colors.white60, fontSize: 12)),
           if (feed.orderReconciliation != null)
             KisOrderReconciliationStatus(status: feed.orderReconciliation!),
-          if (CV3ShadowResult.slotStatus(feed.shadowAnalysisStatus) case final status?)
-            Text(status),
-          if (feed.cV3Shadow.isNotEmpty)
-            ExpansionTile(
-              key: const ValueKey('home-c-v3-shadow'),
-              tilePadding: EdgeInsets.zero,
-              title: const Text('C V3 섀도 분석'),
-              children: [
-                for (final row in feed.cV3Shadow) CV3ShadowResult(row: row),
-              ],
-            ),
           if (!controller.todayAiDecisionsLoaded &&
               controller.todayAiDecisionsError == null)
-            const Text(
-              '오늘의 슬롯 분석 결과를 불러오는 중...',
-              style: TextStyle(color: Colors.white60),
+            Text(
+              ko ? '오늘의 슬롯 분석 결과를 불러오는 중...' : 'Loading today’s AI decisions…',
+              style: const TextStyle(color: Colors.white60),
             )
           else if (message != null)
             Text(
@@ -207,23 +244,20 @@ class _TodayDecisionSurface extends StatelessWidget {
               style: const TextStyle(color: Colors.white60),
             )
           else if (latest != null)
-            _TodayDecisionSlot(controller: controller, slot: latest),
-          if (controller.todayAiDecisionsLoaded &&
-              message == null &&
-              previous.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            const Text('이전 슬롯 실행 이력'),
-            for (final slot in previous)
-              _TodayDecisionSlot(controller: controller, slot: slot),
-          ],
-          if (controller.todayAiDecisionsLoaded &&
-              message == null &&
-              upcoming.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            const Text('예정된 분석'),
-            for (final slot in upcoming)
-              _TodayDecisionSlot(controller: controller, slot: slot),
-          ],
+            _TodayDecisionSlot(
+                controller: controller,
+                slot: latest,
+                showAnalysisAction: compact),
+          if (compact && extra.isNotEmpty)
+            ExpansionTile(
+              key: const ValueKey('home-ai-slot-history'),
+              tilePadding: EdgeInsets.zero,
+              title: Text(ko ? '분석 이력 및 상세' : 'Analysis history and details'),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: extra,
+            )
+          else if (!compact)
+            ...extra,
         ],
       ),
     );
@@ -234,10 +268,12 @@ class _TodayDecisionSlot extends StatelessWidget {
   const _TodayDecisionSlot({
     required this.controller,
     required this.slot,
+    this.showAnalysisAction = false,
   });
 
   final DashboardController controller;
   final AutomationTodayDecisionSlot slot;
+  final bool showAnalysisAction;
 
   @override
   Widget build(BuildContext context) {
@@ -273,6 +309,10 @@ class _TodayDecisionSlot extends StatelessWidget {
                                 : slot.hasAnalysisResult
                                     ? 'HOLD'
                                     : '\uBD84\uC11D \uACB0\uACFC \uC5C6\uC74C';
+    final action = slot.action?.toUpperCase();
+    final showAction = showAnalysisAction &&
+        action != status &&
+        const {'BUY', 'SELL', 'HOLD'}.contains(action);
     final symbol = slot.symbol?.trim() ?? '';
     final display = slot.isScheduleComplete
         ? (english ? 'Today\'s analyses finished' : '오늘 분석 종료')
@@ -376,7 +416,7 @@ class _TodayDecisionSlot extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${slot.schedulerSlot} · $status$timeText',
+            '${slot.schedulerSlot} · ${showAction ? '$action · ' : ''}$status$timeText',
             style: const TextStyle(
               color: Colors.white70,
               fontSize: 12,

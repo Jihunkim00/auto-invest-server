@@ -18,11 +18,12 @@ void main() {
 
     await tester.pumpWidget(_wrap(controller));
 
-    expect(find.text('Global Safety'), findsOneWidget);
+    expect(find.text('전역 안전 제어'), findsOneWidget);
     expect(find.text('Operation Mode'), findsOneWidget);
     expect(find.byType(DropdownButtonFormField<String>), findsOneWidget);
     expect(find.text('Scope: Global'), findsOneWidget);
-    expect(find.text('Affects: Simulation and read-only flows'), findsOneWidget);
+    expect(
+        find.text('Affects: Simulation and read-only flows'), findsOneWidget);
 
     final dropdown = find.byType(DropdownButtonFormField<String>);
     await tester.ensureVisible(dropdown);
@@ -42,11 +43,12 @@ void main() {
       (tester) async {
     final controller = _controller();
 
+    _useTallSettingsViewport(tester);
     await tester.pumpWidget(_wrap(controller));
 
     expect(controller.appLanguage.code, 'ko');
     expect(find.text('언어'), findsOneWidget);
-    expect(find.text('한국투자증권 안전 상태와 수동 실거래 상태입니다.'), findsOneWidget);
+    expect(find.text('개인 설정'), findsOneWidget);
 
     await tester.tap(find.descendant(
       of: find.byKey(const ValueKey('app-language-selector')),
@@ -56,7 +58,7 @@ void main() {
 
     expect(controller.appLanguage.code, 'en');
     expect(find.text('Language'), findsOneWidget);
-    expect(find.text('KIS safety and manual live status.'), findsOneWidget);
+    expect(find.text('Personal settings'), findsOneWidget);
 
     controller.dispose();
   });
@@ -66,8 +68,9 @@ void main() {
     final controller = _controller();
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-market-operation');
 
-    expect(find.text('Global Safety'), findsOneWidget);
+    expect(find.text('전역 안전 제어'), findsOneWidget);
     expect(find.text('Alpaca / US Trading'), findsOneWidget);
     expect(find.text('KIS / KR Trading'), findsOneWidget);
     expect(find.text('GLOBAL'), findsWidgets);
@@ -180,6 +183,7 @@ void main() {
     final controller = _controller(api);
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-risk-management');
 
     await tester.enterText(
       find.widgetWithText(TextField, 'Max trades per day'),
@@ -212,6 +216,7 @@ void main() {
     final controller = _controller(api);
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-market-operation');
 
     expect(find.widgetWithText(TextField, 'KR no new entry after'),
         findsOneWidget);
@@ -230,17 +235,17 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('Schedule Control card displays next KR and US run',
-      (tester) async {
+  testWidgets('Broker groups show each next execution once', (tester) async {
     _useTallSettingsViewport(tester);
     final controller = _controller();
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-market-operation');
 
-    expect(find.text('Schedule Control'), findsOneWidget);
-    expect(find.text('Next US run'), findsOneWidget);
+    expect(find.text('Schedule Control'), findsNothing);
+    expect(find.text('US next run'), findsOneWidget);
     expect(find.textContaining('open_phase 2026-06-11T09:30'), findsWidgets);
-    expect(find.text('Next KR run'), findsOneWidget);
+    expect(find.text('KR next run'), findsOneWidget);
     expect(find.textContaining('midday 2026-06-12T11:30'), findsWidgets);
 
     controller.dispose();
@@ -252,6 +257,7 @@ void main() {
     final controller = _controller();
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-market-operation');
 
     expect(find.text('US no new entry after'), findsOneWidget);
     expect(find.textContaining('15:45 ET'), findsOneWidget);
@@ -265,6 +271,7 @@ void main() {
     final controller = _controller();
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-advanced-controls');
 
     expect(find.text('Advanced Flags / Diagnostics'), findsOneWidget);
     expect(find.text('kis_scheduler_live_enabled'), findsNothing);
@@ -300,6 +307,7 @@ void main() {
     final controller = _controller(api);
 
     await tester.pumpWidget(_wrap(controller));
+    await _expandGroup(tester, 'settings-market-operation');
 
     expect(find.widgetWithText(TextField, 'KR no new entry after'),
         findsOneWidget);
@@ -331,6 +339,11 @@ void _useTallSettingsViewport(WidgetTester tester) {
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+Future<void> _expandGroup(WidgetTester tester, String key) async {
+  await tester.tap(find.byKey(ValueKey(key)));
+  await tester.pumpAndSettle();
 }
 
 Future<void> _selectOperationMode(WidgetTester tester, String label) async {
@@ -414,7 +427,8 @@ class _SettingsFakeApiClient extends ApiClient {
     lastOperationModeReason = reason;
     final previousMode = currentOperationModeStatus.effectiveMode;
     currentOperationModeStatus = _operationModeStatus(normalized);
-    currentSettings = currentSettings.copyWith(currentOperationMode: normalized);
+    currentSettings =
+        currentSettings.copyWith(currentOperationMode: normalized);
     currentStatus = _schedulerStatusForSettings(currentSettings);
     return OperationModeChangeResult(
       changed: previousMode != normalized,
