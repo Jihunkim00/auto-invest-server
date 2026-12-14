@@ -3,7 +3,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
+from app.db.database import get_db
+from app.db.models import User
 from app.main import app
+from app.services.auth_service import create_session
 
 
 class FakeBroker:
@@ -27,14 +31,59 @@ class FakeBroker:
         raise AssertionError("portfolio summary must not submit sell orders")
 
 
-def _client_with_broker(monkeypatch, broker):
-    monkeypatch.setattr("app.routes.portfolio.AlpacaClient", lambda: broker)
-    return TestClient(app)
+@pytest.fixture
+def broker_client(monkeypatch, db_session):
+    def override_db():
+        yield db_session
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_db)
+
+    def create_client(broker, role="admin"):
+        monkeypatch.setattr("app.routes.portfolio.AlpacaClient", lambda: broker)
+        monkeypatch.setattr("app.routes.account.AlpacaClient", lambda: broker)
+        client = TestClient(app)
+        if role is not None:
+            user = User(username=f"alpaca-dashboard-{role}", role=role, setup_completed=True)
+            db_session.add(user)
+            db_session.flush()
+            client.cookies.set(get_settings().session_cookie_name, create_session(db_session, user))
+        return client
+
+    return create_client
 
 
-def test_portfolio_summary_empty_portfolio(monkeypatch):
+def test_alpaca_dashboard_reads_require_administrator(broker_client):
+    read_calls = []
+
+    class AuditedBroker(FakeBroker):
+        def list_positions(self):
+            read_calls.append("positions")
+            return super().list_positions()
+
+        def get_account(self):
+            read_calls.append("account")
+            return SimpleNamespace(
+                account_number="fake-admin-account", status="ACTIVE", currency="USD", cash=0,
+                buying_power=0, equity=0, portfolio_value=0, long_market_value=0, short_market_value=0,
+                pattern_day_trader=False, trading_blocked=False,
+            )
+
+    broker = AuditedBroker()
+    anonymous = broker_client(broker, role=None)
+    regular_user = broker_client(broker, role="user")
+    admin = broker_client(broker)
+    for path in ("/account", "/portfolio/summary"):
+        assert anonymous.get(path).status_code == 401
+        assert regular_user.get(path).status_code == 403
+    assert not read_calls
+    assert admin.get("/account").json()["account_number"] == "fake-admin-account"
+    assert admin.get("/portfolio/summary").json()["positions"] == []
+    assert read_calls == ["account", "positions"]
+
+
+def test_portfolio_summary_empty_portfolio(broker_client):
     broker = FakeBroker()
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -51,7 +100,7 @@ def test_portfolio_summary_empty_portfolio(monkeypatch):
     assert body["pending_orders"] == []
 
 
-def test_portfolio_summary_one_holding_calculates_totals(monkeypatch):
+def test_portfolio_summary_one_holding_calculates_totals(broker_client):
     broker = FakeBroker(
         positions=[
             SimpleNamespace(
@@ -66,7 +115,7 @@ def test_portfolio_summary_one_holding_calculates_totals(monkeypatch):
             )
         ]
     )
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -92,13 +141,13 @@ def test_portfolio_summary_one_holding_calculates_totals(monkeypatch):
     assert body["total_unrealized_plpc"] == pytest.approx(12.4 / 360)
 
 
-def test_portfolio_summary_preserves_missing_valuations_and_real_zero(monkeypatch):
+def test_portfolio_summary_preserves_missing_valuations_and_real_zero(broker_client):
     broker = FakeBroker(positions=[
         SimpleNamespace(symbol="AAPL", qty="1"),
         SimpleNamespace(symbol="TSLA", qty="2", cost_basis="200", market_value="200",
                         unrealized_pl="0", unrealized_plpc="0"),
     ])
-    response = _client_with_broker(monkeypatch, broker).get("/portfolio/summary")
+    response = broker_client(broker).get("/portfolio/summary")
     assert response.status_code == 200
     body = response.json()
     partial, complete = body["positions"]
@@ -109,7 +158,7 @@ def test_portfolio_summary_preserves_missing_valuations_and_real_zero(monkeypatc
         assert body[field] is None
 
 
-def test_portfolio_summary_symbol_only_position_falls_back_to_symbol(monkeypatch):
+def test_portfolio_summary_symbol_only_position_falls_back_to_symbol(broker_client):
     broker = FakeBroker(
         positions=[
             SimpleNamespace(
@@ -124,7 +173,7 @@ def test_portfolio_summary_symbol_only_position_falls_back_to_symbol(monkeypatch
             )
         ]
     )
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -137,7 +186,7 @@ def test_portfolio_summary_symbol_only_position_falls_back_to_symbol(monkeypatch
     assert position["market"] == "US"
 
 
-def test_portfolio_summary_pending_buy_order_uses_notional_estimate(monkeypatch):
+def test_portfolio_summary_pending_buy_order_uses_notional_estimate(broker_client):
     broker = FakeBroker(
         orders=[
             SimpleNamespace(
@@ -153,7 +202,7 @@ def test_portfolio_summary_pending_buy_order_uses_notional_estimate(monkeypatch)
             )
         ]
     )
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -169,7 +218,7 @@ def test_portfolio_summary_pending_buy_order_uses_notional_estimate(monkeypatch)
     assert order["estimated_amount"] == 100.0
 
 
-def test_portfolio_summary_pending_sell_order_keeps_qty_and_status(monkeypatch):
+def test_portfolio_summary_pending_sell_order_keeps_qty_and_status(broker_client):
     broker = FakeBroker(
         orders=[
             SimpleNamespace(
@@ -185,7 +234,7 @@ def test_portfolio_summary_pending_sell_order_keeps_qty_and_status(monkeypatch):
             )
         ]
     )
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -198,7 +247,7 @@ def test_portfolio_summary_pending_sell_order_keeps_qty_and_status(monkeypatch):
     assert order["estimated_amount"] is None
 
 
-def test_portfolio_summary_is_read_only(monkeypatch):
+def test_portfolio_summary_is_read_only(broker_client):
     broker = FakeBroker(
         positions=[
             SimpleNamespace(
@@ -226,7 +275,7 @@ def test_portfolio_summary_is_read_only(monkeypatch):
             )
         ],
     )
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -234,7 +283,7 @@ def test_portfolio_summary_is_read_only(monkeypatch):
     assert broker.submit_called is False
 
 
-def test_portfolio_summary_filters_final_orders(monkeypatch):
+def test_portfolio_summary_filters_final_orders(broker_client):
     broker = FakeBroker(
         orders=[
             SimpleNamespace(
@@ -261,7 +310,7 @@ def test_portfolio_summary_filters_final_orders(monkeypatch):
             ),
         ]
     )
-    client = _client_with_broker(monkeypatch, broker)
+    client = broker_client(broker)
 
     response = client.get("/portfolio/summary")
 
@@ -269,12 +318,12 @@ def test_portfolio_summary_filters_final_orders(monkeypatch):
     assert response.json()["pending_orders"] == []
 
 
-def test_portfolio_summary_broker_error_returns_500(monkeypatch):
+def test_portfolio_summary_broker_error_returns_500(broker_client):
     class ExplodingBroker(FakeBroker):
         def list_positions(self):
             raise RuntimeError("alpaca unavailable")
 
-    client = _client_with_broker(monkeypatch, ExplodingBroker())
+    client = broker_client(ExplodingBroker())
 
     response = client.get("/portfolio/summary")
 

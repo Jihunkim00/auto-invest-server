@@ -1,8 +1,9 @@
 import math
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.brokers.alpaca_client import AlpacaClient
+from app.services.auth_dependencies import require_admin
 from app.services.us_symbol_metadata import enrich_us_symbol_metadata
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
@@ -118,7 +119,7 @@ def _positions_total(positions: list[dict], field: str) -> float | None:
     return None if None in values else sum(values)
 
 
-@router.get("/summary")
+@router.get("/summary", dependencies=[Depends(require_admin)])
 def get_portfolio_summary():
     try:
         broker = AlpacaClient()
