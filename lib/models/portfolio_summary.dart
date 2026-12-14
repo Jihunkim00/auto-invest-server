@@ -55,6 +55,8 @@ class PortfolioSummary {
         positions: [],
         pendingOrders: [],
         cashKnown: cashKnown,
+        marketValueKnown: !positionsUnavailable,
+        unrealizedPlKnown: !positionsUnavailable,
         balanceUnavailable: balanceUnavailable,
         positionsUnavailable: positionsUnavailable,
         openOrdersUnavailable: openOrdersUnavailable,

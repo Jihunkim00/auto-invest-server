@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:auto_invest_dashboard/app.dart';
 import 'package:auto_invest_dashboard/core/network/api_client.dart';
 import 'package:auto_invest_dashboard/features/dashboard/dashboard_controller.dart';
+import 'package:auto_invest_dashboard/models/portfolio_summary.dart';
 
 void main() {
   testWidgets('user shell exposes Home, AI, and Assets only', (tester) async {
@@ -53,6 +54,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('assets-summary-card')), findsOneWidget);
     expect(find.byKey(const ValueKey('assets-open-admin')), findsOneWidget);
+  });
+
+  testWidgets('Assets does not show zero for unavailable KIS holdings',
+      (tester) async {
+    final controller = DashboardController(ApiClient(), autoload: false)
+      ..selectedProvider = SelectedProvider.kis
+      ..krPortfolioSummary = PortfolioSummary.empty(
+        currency: 'KRW',
+        cashKnown: false,
+        balanceUnavailable: true,
+        positionsUnavailable: true,
+        openOrdersUnavailable: true,
+      );
+
+    await tester.pumpWidget(
+      MaterialApp(home: AutoInvestApp(controller: controller)),
+    );
+    await tester.tap(find.text('자산'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('KRW · 보유 종목 조회 불가'), findsOneWidget);
+    expect(find.text('KRW · 0개 보유'), findsNothing);
+    expect(find.text('₩0'), findsNothing);
+    expect(find.text('Unavailable'), findsOneWidget);
   });
 
   testWidgets('Admin keeps legacy operational screens accessible',
