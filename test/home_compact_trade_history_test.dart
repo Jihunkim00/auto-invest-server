@@ -70,6 +70,27 @@ void main() {
     for (final text in ['LIVE', '긴급 정지 ON', '실거래 차단']) {
       expect(find.descendant(of: mode, matching: find.text(text)), findsOneWidget);
     }
+    controller.settings = _liveSettings.copyWith(killSwitch: false);
+    controller.userTradingSettings = {
+      'auto_trading_enabled': true,
+      'auto_trading_provider': 'alpaca',
+      'live_trading_enabled': true,
+      'kill_switch': true,
+    };
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.darkTheme,
+      home: Scaffold(
+        body: HomeScreen(
+          controller: controller,
+          readOnlyUser: true,
+          userTradingMode: 'live',
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    for (final text in ['LIVE', '긴급 정지 ON · 실거래 차단', 'KIS 스케줄러 OFF']) {
+      expect(find.descendant(of: mode, matching: find.text(text)), findsOneWidget);
+    }
     expect(api.calls, isEmpty);
     controller.dispose();
   });
@@ -131,18 +152,47 @@ void main() {
     expect(controller.tradeFills.map((fill) => fill.id).toSet(), hasLength(4));
   });
 
-  testWidgets('Unavailable fills support retry without replacing balances', (tester) async {
-    final api = _FakeApi()..fail = true;
+  testWidgets('Loading and unavailable fills stay distinct from a verified empty period', (tester) async {
+    final first = Completer<TradeFillPage>();
+    final api = _FakeApi()..pending = first;
     final controller = _controller(api);
     await _mount(tester, controller, app: true);
     await tester.tap(find.byKey(const ValueKey('home-open-assets')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('assets-transactions-tab')));
+    await tester.pump();
+    await tester.pump();
+    final empty = find.text('선택한 기간에 실제 체결 내역이 없습니다.');
+    expect(find.byKey(const ValueKey('trade-history-loading')), findsOneWidget);
+    expect(empty, findsNothing);
+    api.pending = null;
+    first.complete(_page(empty: true));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('trade-history-retry')), findsOneWidget);
-    expect(find.text('₩350,000'), findsOneWidget);
+    expect(empty, findsOneWidget);
+
+    final refresh = find.byKey(const ValueKey('trade-history-refresh'));
+    final retry = find.byKey(const ValueKey('trade-history-retry'));
+    api.fail = true;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(retry, findsOneWidget);
     api.fail = false;
-    await tester.tap(find.byKey(const ValueKey('trade-history-retry')));
+    for (final error in {
+      'not_connected': '한국투자증권 계좌 연결이 필요합니다.',
+      'authentication_failed': '한국투자증권 인증을 확인해 주세요.',
+      'error': '거래 내역을 불러오지 못했습니다.',
+      'incomplete': '일부 거래 내역을 확인하지 못했습니다.',
+    }.entries) {
+      api.brokerStatus = error.key;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.text(error.value), findsOneWidget);
+      expect(empty, findsNothing);
+      expect(find.byKey(const ValueKey('trade-history-buy-total')), findsNothing);
+      expect(find.text('₩350,000'), findsOneWidget);
+    }
+    api.brokerStatus = null;
+    await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(find.text('체결 25건'), findsOneWidget);
   });

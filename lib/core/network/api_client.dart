@@ -548,7 +548,8 @@ class ApiClient {
 
     Future<Map<String, dynamic>?> loadAccount() async {
       try {
-        return await _getJsonNoCache('/account');
+        return await _getJsonNoCache('/account')
+            .timeout(const Duration(seconds: 10));
       } on Exception {
         return null;
       }
@@ -2642,7 +2643,7 @@ class ApiClient {
         (position.marketValueKnown || canDeriveValue);
     final unrealizedPl = position.unrealizedPlKnown
         ? position.unrealizedPl
-        : costBasis > 0 && marketValue > 0
+        : canDerivePl
             ? marketValue - costBasis
             : 0.0;
     final unrealizedPlpc = costBasis > 0 ? unrealizedPl / costBasis : 0.0;

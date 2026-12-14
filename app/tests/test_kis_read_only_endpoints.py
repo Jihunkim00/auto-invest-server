@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.brokers.base import KisApiError
+from app.brokers.kis_balance_coordination import balance_request_source, display_response_metadata
 from app.brokers.kis_auth_manager import KisAuthManager
 from app.brokers.kis_client import (
     KIS_PRICE_PATH,
@@ -582,6 +583,23 @@ def test_kis_positions_endpoint_returns_normalized_positions(
     assert position["market_value"] == 216000.0
     assert position["unrealized_pl"] == 6000.0
     assert position["unrealized_plpc"] == pytest.approx(0.0286)
+
+
+def test_kis_display_positions_preserve_missing_valuation_without_changing_execution(monkeypatch):
+    balance = {"output1": [
+        {"pdno": "005930", "hldg_qty": "2", "pchs_avg_pric": "", "prpr": "invalid"},
+        {"pdno": "000660", "hldg_qty": "1", "pchs_amt": "10", "evlu_amt": "0", "evlu_pfls_amt": "0"},
+    ]}
+    monkeypatch.setattr(KisClient, "_request_balance", lambda self: balance)
+    broker = KisClient(_settings(), None)
+
+    with balance_request_source("admin_dashboard", display_owner=1), display_response_metadata():
+        missing, known = broker.list_positions()
+
+    for field in ("avg_entry_price", "cost_basis", "current_price", "market_value", "unrealized_pl", "unrealized_plpc"):
+        assert missing[field] is None
+    assert known["market_value"] == known["unrealized_pl"] == known["unrealized_plpc"] == 0
+    assert broker.list_positions()[0]["unrealized_pl"] == 0
 
 
 def test_kis_open_orders_endpoint_returns_normalized_pending_orders(

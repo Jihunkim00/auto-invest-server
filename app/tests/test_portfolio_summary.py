@@ -92,6 +92,23 @@ def test_portfolio_summary_one_holding_calculates_totals(monkeypatch):
     assert body["total_unrealized_plpc"] == pytest.approx(12.4 / 360)
 
 
+def test_portfolio_summary_preserves_missing_valuations_and_real_zero(monkeypatch):
+    broker = FakeBroker(positions=[
+        SimpleNamespace(symbol="AAPL", qty="1"),
+        SimpleNamespace(symbol="TSLA", qty="2", cost_basis="200", market_value="200",
+                        unrealized_pl="0", unrealized_plpc="0"),
+    ])
+    response = _client_with_broker(monkeypatch, broker).get("/portfolio/summary")
+    assert response.status_code == 200
+    body = response.json()
+    partial, complete = body["positions"]
+    for field in ("avg_entry_price", "cost_basis", "market_value", "unrealized_pl", "unrealized_plpc"):
+        assert partial[field] is None
+    assert complete["unrealized_pl"] == complete["unrealized_plpc"] == 0
+    for field in ("total_cost_basis", "total_market_value", "total_unrealized_pl", "total_unrealized_plpc"):
+        assert body[field] is None
+
+
 def test_portfolio_summary_symbol_only_position_falls_back_to_symbol(monkeypatch):
     broker = FakeBroker(
         positions=[

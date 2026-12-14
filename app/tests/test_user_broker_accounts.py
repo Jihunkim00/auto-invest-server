@@ -384,6 +384,39 @@ def test_alpaca_snapshot_uses_user_environment_and_normalizes_data(
     assert f'{environment}-user-secret' not in json.dumps(snapshot)
 
 
+@pytest.mark.parametrize('provider', ['kis', 'alpaca'])
+def test_display_route_with_missing_holding_pnl_does_not_show_zero(db_session, provider):
+    class MissingPnlBroker(FakeBrokerHttp):
+        def get(self, url, **kwargs):
+            response = super().get(url, **kwargs)
+            if url.endswith(KIS_BALANCE_PATH):
+                response.body['output2'].pop('evlu_pfls_smtl_amt')
+                response.body['output1'][0].pop('evlu_pfls_amt')
+            elif '/v2/positions' in url:
+                response.body[0].pop('unrealized_pl')
+            return response
+
+    settings = _settings()
+    user = _user(db_session, f'partial-display-{provider}')
+    credentials = (
+        {'app_key': 'partial-key', 'app_secret': 'partial-secret',
+         'account_no': '11111111', 'account_product_code': '01'}
+        if provider == 'kis' else {'api_key': 'partial-key', 'secret_key': 'partial-secret'}
+    )
+    _credential(db_session, user, BrokerCredentialCryptoService(settings), provider,
+                {'environment': 'paper', **credentials})
+    service = _service(settings, MissingPnlBroker())
+    app.dependency_overrides[get_user_broker_account_service] = lambda: service
+    try:
+        response = _client(db_session, user).get(f'/users/me/brokers/{provider}/account')
+        assert response.status_code == 200
+        assert response.json()['account']['unrealized_pl'] is None
+        assert response.json()['account']['unrealized_pl_pct'] is None
+        assert service.get_broker_snapshot(db_session, user, provider)['account']['unrealized_pl'] == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_route_uses_authenticated_owner_and_rejects_override_or_admin(db_session):
     settings = _settings()
     crypto = BrokerCredentialCryptoService(settings)

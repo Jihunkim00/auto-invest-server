@@ -741,6 +741,7 @@ class KisClient:
         if not isinstance(rows, list):
             raise ValueError("kis_position_snapshot_invalid")
         positions = []
+        display_only = display_metadata_requested()
 
         for row in rows:
             if not isinstance(row, dict):
@@ -757,6 +758,14 @@ class KisClient:
             if not math.isfinite(qty) or qty < 0:
                 raise ValueError("kis_position_snapshot_invalid")
             if qty <= 0:
+                continue
+
+            name = item.get("prdt_name") or item.get("name")
+            if display_only:
+                positions.append({
+                    "symbol": symbol, "name": name, "qty": qty,
+                    **_display_position_valuation(item, qty),
+                })
                 continue
 
             avg_entry_price = first_float(item, ["pchs_avg_pric", "avg_prvs"])
@@ -777,7 +786,7 @@ class KisClient:
             positions.append(
                 {
                     "symbol": symbol,
-                    "name": item.get("prdt_name") or item.get("name"),
+                    "name": name,
                     "qty": qty,
                     "avg_entry_price": avg_entry_price,
                     "cost_basis": cost_basis,
@@ -1850,6 +1859,36 @@ def first_present(item: dict, keys: list[str]):
 def first_float(item: dict, keys: list[str], default: float = 0.0) -> float:
     value = first_present(item, keys)
     return to_float(value, default)
+
+
+def _display_position_valuation(item: dict, qty: float) -> dict:
+    def amount(*keys):
+        for key in keys:
+            value = to_float(item.get(key), math.nan)
+            if math.isfinite(value):
+                return value
+        return None
+
+    average = amount("pchs_avg_pric", "avg_prvs")
+    cost = amount("pchs_amt", "pchs_amt_smtl_amt")
+    if cost is None and average is not None:
+        cost = qty * average
+    price = amount("prpr", "stck_prpr")
+    value = amount("evlu_amt", "scts_evlu_amt")
+    if value is None and price is not None:
+        value = qty * price
+    pnl = amount("evlu_pfls_amt", "evlu_pfls")
+    if pnl is None and value is not None and cost is not None:
+        pnl = value - cost
+    rate = amount("evlu_pfls_rt", "evlu_pfls_erng_rt")
+    if rate is not None:
+        rate = normalize_percent(rate)
+    elif pnl is not None and cost is not None and cost > 0:
+        rate = pnl / cost
+    return {
+        "avg_entry_price": average, "cost_basis": cost, "current_price": price,
+        "market_value": value, "unrealized_pl": pnl, "unrealized_plpc": rate,
+    }
 
 
 def optional_first_float(item: dict, keys: list[str]) -> float | None:
