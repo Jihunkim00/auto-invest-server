@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/kr_symbol.dart';
 import '../../core/utils/kr_stock_catalog.dart';
 import '../../core/widgets/section_card.dart';
+import '../../core/widgets/responsive_layout.dart';
 import '../../models/agent_chat_live_order_action.dart';
 import '../../models/agent_chat_v2_response.dart';
 import '../../models/automation_strategy_profile.dart';
@@ -50,100 +51,151 @@ class _AiScreenState extends State<AiScreen> {
     return Material(
       color: Colors.transparent,
       child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+        child: LayoutBuilder(builder: (context, constraints) {
+          final size = ResponsiveViewport.of(context, constraints);
+          final desktop = size.isDesktop;
+          final header = Padding(
+            padding: desktop
+                ? const EdgeInsets.fromLTRB(AppTheme.desktopInset, 20,
+                    AppTheme.desktopInset, AppTheme.desktopGap)
+                : const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (!desktop) ...[
                       const Icon(Icons.auto_awesome,
                           color: AppTheme.primaryAccent),
                       const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(strings.aiAssistant,
-                                style:
-                                    Theme.of(context).textTheme.headlineMedium),
-                            const SizedBox(height: 4),
-                            Text(
-                              strings.agentAssistantSubtitle,
-                              style: const TextStyle(
-                                  color: Colors.white70, height: 1.35),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (widget.onOpenAdmin != null)
-                        IconButton(
-                          key: const ValueKey('ai-open-admin'),
-                          tooltip: strings.adminTooltip,
-                          onPressed: widget.onOpenAdmin,
-                          icon: const Icon(Icons.admin_panel_settings_outlined),
-                        ),
                     ],
-                  ),
-                  const SizedBox(height: 10),
-                  _SafetyBadge(strings.noAutoSubmit),
-                  const SizedBox(height: 8),
-                  Text(strings.analysisReadOnlyNotice,
-                      style:
-                          const TextStyle(color: Colors.white60, height: 1.35)),
-                ],
-              ),
-            ),
-            if (widget.readOnly) ...[
-              _UserManualTradingPanel(controller: widget.controller),
-              const SizedBox(height: 4),
-            ],
-            _QuickActions(onSelected: _quickAction, strings: strings),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: _ErrorCard(_error!),
-              ),
-            Expanded(
-              child: ListView(
-                key: const ValueKey('ai-v2-message-thread'),
-                controller: _scroll,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                children: [
-                  if (_entries.isEmpty) _WelcomeCard(strings: strings),
-                  for (final entry in _entries)
-                    _EntryView(
-                      entry: entry,
-                      strings: strings,
-                      controller: widget.controller,
-                      onConfirm: _confirm,
-                      onCancel: _cancel,
-                      readOnly: widget.readOnly,
-                    ),
-                  if (_loading)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Text(strings.aiAnalyzing,
-                            style:
-                                const TextStyle(color: AppTheme.primaryAccent)),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(strings.aiAssistant,
+                              style:
+                                  Theme.of(context).textTheme.headlineMedium),
+                          const SizedBox(height: 4),
+                          Text(
+                            strings.agentAssistantSubtitle,
+                            style: desktop
+                                ? Theme.of(context).textTheme.bodySmall
+                                : const TextStyle(
+                                    color: Colors.white70, height: 1.35),
+                          ),
+                        ],
                       ),
                     ),
-                ],
-              ),
+                    if (widget.onOpenAdmin != null)
+                      IconButton(
+                        key: const ValueKey('ai-open-admin'),
+                        tooltip: strings.adminTooltip,
+                        onPressed: widget.onOpenAdmin,
+                        icon: const Icon(Icons.admin_panel_settings_outlined),
+                      ),
+                  ],
+                ),
+              ],
             ),
-            _InputBar(
-              controller: _input,
-              loading: _loading,
-              onSubmit: _send,
-              strings: strings,
+          );
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxWidth: desktop ? size.dashboardMaxWidth : double.infinity),
+              child: Column(children: [
+                header,
+                Expanded(
+                  child: LayoutBuilder(builder: (context, workspace) {
+                    return Flex(
+                      direction: desktop ? Axis.horizontal : Axis.vertical,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          key: const ValueKey('ai-tools'),
+                          width: desktop ? 304 : null,
+                          constraints: desktop
+                              ? null
+                              : BoxConstraints(
+                                  maxHeight: workspace.maxHeight * .50),
+                          child: SingleChildScrollView(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                                    child: _AiSafetyNotice(
+                                        strings: strings, desktop: desktop),
+                                  ),
+                                  if (widget.readOnly) ...[
+                                    _UserManualTradingPanel(
+                                      key: const ValueKey(
+                                          'ai-user-manual-trading'),
+                                      controller: widget.controller,
+                                    ),
+                                    const SizedBox(height: 4),
+                                  ],
+                                  _QuickActions(
+                                      onSelected: _quickAction,
+                                      strings: strings),
+                                ]),
+                          ),
+                        ),
+                        if (desktop) const VerticalDivider(width: 1),
+                        Expanded(
+                          key: const ValueKey('ai-conversation'),
+                          child: Column(children: [
+                            Expanded(
+                              child: ListView(
+                                key: const ValueKey('ai-v2-message-thread'),
+                                controller: _scroll,
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                                children: [
+                                  if (_error != null) _ErrorCard(_error!),
+                                  if (_entries.isEmpty)
+                                    _WelcomeCard(strings: strings),
+                                  for (final entry in _entries)
+                                    _EntryView(
+                                      entry: entry,
+                                      strings: strings,
+                                      controller: widget.controller,
+                                      onConfirm: _confirm,
+                                      onCancel: _cancel,
+                                      readOnly: widget.readOnly,
+                                    ),
+                                  if (_loading)
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: Text(strings.aiAnalyzing,
+                                            style: const TextStyle(
+                                                color: AppTheme.primaryAccent)),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            _InputBar(
+                              controller: _input,
+                              loading: _loading,
+                              onSubmit: _send,
+                              strings: strings,
+                            ),
+                          ]),
+                        ),
+                      ],
+                    );
+                  }),
+                ),
+              ]),
             ),
-          ],
-        ),
+          );
+        }),
       ),
     );
   }
@@ -470,6 +522,25 @@ class _AiScreenState extends State<AiScreen> {
   }
 }
 
+class _AiSafetyNotice extends StatelessWidget {
+  const _AiSafetyNotice({required this.strings, required this.desktop});
+
+  final AppStrings strings;
+  final bool desktop;
+
+  @override
+  Widget build(BuildContext context) {
+    final notice =
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _SafetyBadge(strings.noAutoSubmit),
+      const SizedBox(height: 8),
+      Text(strings.analysisReadOnlyNotice,
+          style: const TextStyle(color: Colors.white70, height: 1.35)),
+    ]);
+    return desktop ? SectionCard(child: notice) : notice;
+  }
+}
+
 class _LocalQuote {
   const _LocalQuote({
     required this.symbol,
@@ -524,7 +595,7 @@ class _AiEntry {
 }
 
 class _UserManualTradingPanel extends StatefulWidget {
-  const _UserManualTradingPanel({required this.controller});
+  const _UserManualTradingPanel({super.key, required this.controller});
 
   final DashboardController controller;
 
@@ -875,7 +946,9 @@ class _EntryView extends StatelessWidget {
           alignment: Alignment.centerRight,
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * 0.82,
+              maxWidth: (MediaQuery.sizeOf(context).width * .82)
+                  .clamp(0, 640)
+                  .toDouble(),
             ),
             child: Container(
               key: const ValueKey('ai-v2-user-message'),

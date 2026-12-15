@@ -2,96 +2,238 @@ import 'package:flutter/material.dart';
 
 import '../../core/i18n/app_language.dart';
 import '../../core/network/api_client.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/confirm_action_dialog.dart';
 import '../../core/widgets/section_card.dart';
+import '../../core/widgets/responsive_layout.dart';
 import '../dashboard/dashboard_controller.dart';
-import '../dashboard/widgets/broker_context_controls.dart';
 import '../../models/operation_mode.dart';
 import 'widgets/automation_mode_control_panel.dart';
 import 'widgets/automation_release_control_panel.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.controller,
     this.onLogout,
+    this.accountName,
   });
 
   final DashboardController controller;
   final Future<void> Function()? onLogout;
+  final String? accountName;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _safety = GlobalKey();
+  final _markets = GlobalKey();
+  final _risk = GlobalKey();
+  final _advanced = GlobalKey();
+  final _personal = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
         final strings = controller.strings;
+        if (controller.isRegularUserSession) {
+          return Center(
+              child: Text(strings.isKorean
+                  ? '관리자 권한이 필요합니다.'
+                  : 'Administrator access required.'));
+        }
+        final ko = strings.isKorean;
+        final markets = ko ? '시장 및 브로커 운영' : 'Market and broker operation';
+        final risk = ko ? '위험 관리' : 'Risk management';
+        final advanced = ko ? '고급 및 호환 설정' : 'Advanced and legacy settings';
+        final personal = ko ? '개인 설정' : 'Personal settings';
         return SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Expanded(
-                  child: Text(
-                    strings.settings,
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                BrokerContextBadge(controller: controller),
-              ]),
-              const SizedBox(height: 6),
-              Text(
-                controller.selectedProvider == SelectedProvider.kis
-                    ? strings.settingsKisSubtitle
-                    : strings.settingsAlpacaSubtitle,
-                style: const TextStyle(color: Colors.white70),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final size = ViewportSize.fromWidth(constraints.maxWidth);
+            final desktop = size.isDesktop;
+            final categories = [
+              (_safety, Icons.power_settings_new, ko ? '안전 제어' : 'Safety'),
+              (_markets, Icons.public_outlined, markets),
+              (_risk, Icons.shield_outlined, risk),
+              (_advanced, Icons.build_outlined, advanced),
+              (_personal, Icons.person_outline, ko ? '개인' : 'Personal'),
+            ];
+            return Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxWidth: desktop ? size.dashboardMaxWidth : 1040),
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (desktop)
+                        Container(
+                          key: const ValueKey('settings-desktop-categories'),
+                          width: 220,
+                          decoration: const BoxDecoration(
+                            color: AppTheme.desktopNav,
+                            border: Border(
+                                right:
+                                    BorderSide(color: AppTheme.desktopBorder)),
+                          ),
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: ListView(
+                              padding:
+                                  const EdgeInsets.all(AppTheme.desktopGap),
+                              children: [
+                                for (final (key, icon, label) in categories)
+                                  ListTile(
+                                    minLeadingWidth: 20,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8)),
+                                    leading: Icon(icon),
+                                    title: Text(label),
+                                    onTap: () {
+                                      if (key.currentContext
+                                          case final target?) {
+                                        Scrollable.ensureVisible(target,
+                                            duration: const Duration(
+                                                milliseconds: 220));
+                                      }
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      Expanded(
+                        key: const ValueKey('settings-content'),
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.all(
+                              desktop ? AppTheme.desktopInset : 16),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                KeyedSubtree(
+                                    key: _safety,
+                                    child: _OperationModeCard(
+                                        controller: controller)),
+                                const SizedBox(height: 12),
+                                KeyedSubtree(
+                                  key: _markets,
+                                  child: _SettingsGroup(
+                                    key: const ValueKey(
+                                        'settings-market-operation'),
+                                    title: markets,
+                                    icon: Icons.public_outlined,
+                                    columns: desktop ? 2 : 1,
+                                    children: [
+                                      _KisKrTradingCard(controller: controller),
+                                      _AlpacaUsTradingCard(
+                                          controller: controller),
+                                    ],
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _risk,
+                                  child: _SettingsGroup(
+                                    key: const ValueKey(
+                                        'settings-risk-management'),
+                                    title: risk,
+                                    icon: Icons.shield_outlined,
+                                    columns: desktop ? 2 : 1,
+                                    children: [
+                                      _RiskLimitsCard(controller: controller),
+                                      _ExitRulesCard(controller: controller),
+                                    ],
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _advanced,
+                                  child: _SettingsGroup(
+                                    key: const ValueKey(
+                                        'settings-advanced-controls'),
+                                    title: advanced,
+                                    icon: Icons.build_outlined,
+                                    children: [
+                                      AutomationModeControlPanel(
+                                          controller: controller),
+                                      AutomationReleaseControlPanel(
+                                          controller: controller),
+                                      _AdvancedFlagsCard(
+                                          controller: controller),
+                                    ],
+                                  ),
+                                ),
+                                Padding(
+                                  key: _personal,
+                                  padding:
+                                      const EdgeInsets.fromLTRB(4, 14, 4, 8),
+                                  child: Text(personal,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium),
+                                ),
+                                AppLanguageSettingsCard(controller: controller),
+                                if (widget.onLogout case final logout?) ...[
+                                  const SizedBox(height: 8),
+                                  _AccountCard(
+                                      controller: controller,
+                                      accountName: widget.accountName,
+                                      onLogout: logout),
+                                ],
+                              ]),
+                        ),
+                      ),
+                    ]),
               ),
-              const SizedBox(height: 12),
-              _LanguageCard(controller: controller),
-              const SizedBox(height: 12),
-              _OperationModeCard(controller: controller),
-              const SizedBox(height: 12),
-              AutomationModeControlPanel(controller: controller),
-              const SizedBox(height: 12),
-              AutomationReleaseControlPanel(controller: controller),
-              const SizedBox(height: 12),
-              _AlpacaUsTradingCard(controller: controller),
-              const SizedBox(height: 12),
-              _KisKrTradingCard(controller: controller),
-              const SizedBox(height: 12),
-              _ScheduleControlCard(controller: controller),
-              const SizedBox(height: 12),
-              _RiskLimitsCard(controller: controller),
-              const SizedBox(height: 12),
-              _ExitRulesCard(controller: controller),
-              const SizedBox(height: 12),
-              _AdvancedFlagsCard(controller: controller),
-              if (onLogout != null) ...[
-                const SizedBox(height: 12),
-                _AccountCard(
-                  controller: controller,
-                  onLogout: onLogout!,
-                ),
-              ],
-            ],
-          ),
+            );
+          }),
         );
       },
     );
   }
 }
 
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup(
+      {super.key,
+      required this.title,
+      required this.icon,
+      required this.children,
+      this.columns = 1});
+  final String title;
+  final IconData icon;
+  final List<Widget> children;
+  final int columns;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        margin: const EdgeInsets.only(bottom: 8),
+        child: ExpansionTile(
+          leading: Icon(icon),
+          title: Text(title),
+          maintainState: true,
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+          children: [
+            ResponsiveColumns(columns: columns, spacing: 8, children: children),
+          ],
+        ),
+      );
+}
+
 class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.controller,
     required this.onLogout,
+    this.accountName,
   });
 
   final DashboardController controller;
   final Future<void> Function() onLogout;
+  final String? accountName;
 
   @override
   Widget build(BuildContext context) {
@@ -107,10 +249,10 @@ class _AccountCard extends StatelessWidget {
           const SizedBox(height: 10),
           const Text('ID', style: TextStyle(color: Colors.white70)),
           const SizedBox(height: 2),
-          const Text(
-            'admin',
-            key: ValueKey('settings-admin-id'),
-            style: TextStyle(fontWeight: FontWeight.w700),
+          Text(
+            accountName ?? controller.strings.unknownValue,
+            key: const ValueKey('settings-admin-id'),
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 14),
           Wrap(
@@ -225,9 +367,8 @@ class _PasswordChangeDialogState extends State<_PasswordChangeDialog> {
                 obscureText: true,
                 autofocus: true,
                 decoration: const InputDecoration(labelText: '현재 비밀번호'),
-                validator: (value) => value == null || value.isEmpty
-                    ? '현재 비밀번호를 입력해 주세요.'
-                    : null,
+                validator: (value) =>
+                    value == null || value.isEmpty ? '현재 비밀번호를 입력해 주세요.' : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -235,9 +376,8 @@ class _PasswordChangeDialogState extends State<_PasswordChangeDialog> {
                 controller: _newPassword,
                 obscureText: true,
                 decoration: const InputDecoration(labelText: '새 비밀번호'),
-                validator: (value) => value == null || value.isEmpty
-                    ? '새 비밀번호를 입력해 주세요.'
-                    : null,
+                validator: (value) =>
+                    value == null || value.isEmpty ? '새 비밀번호를 입력해 주세요.' : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -285,13 +425,18 @@ class _PasswordChangeDialogState extends State<_PasswordChangeDialog> {
   }
 }
 
-class _LanguageCard extends StatelessWidget {
-  const _LanguageCard({required this.controller});
+class AppLanguageSettingsCard extends StatelessWidget {
+  const AppLanguageSettingsCard({super.key, required this.controller});
 
   final DashboardController controller;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: controller,
+        builder: (context, _) => _buildCard(),
+      );
+
+  Widget _buildCard() {
     final strings = controller.strings;
     return SectionCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -355,7 +500,7 @@ class _OperationModeCard extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _CardHeader(
           icon: Icons.power_settings_new,
-          title: 'Global Safety',
+          title: controller.strings.isKorean ? '전역 안전 제어' : 'Global Safety',
           trailing: modeLoading || settingsLoading
               ? const SizedBox(
                   width: 18,
@@ -366,6 +511,16 @@ class _OperationModeCard extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         _StatusBanner(controller: controller),
+        if (controller.schedulerStatusLoaded &&
+            controller.schedulerStatus.canonicalSchedulerActive == true)
+          _InfoRow(
+            label: controller.strings.isKorean
+                ? '프로필 실행 모드'
+                : 'Profile execution mode',
+            value:
+                controller.schedulerStatus.currentOperationMode.toUpperCase(),
+            scope: 'KIS / KR',
+          ),
         const SizedBox(height: 10),
         const Text(
           'Operation Mode',
@@ -429,7 +584,7 @@ class _OperationModeCard extends StatelessWidget {
         _ScopedSwitchTile(
           scope: 'GLOBAL',
           title: 'Kill switch',
-          subtitle: 'Blocks manual and scheduler order paths.',
+          subtitle: 'Applies to manual and legacy scheduler order guards.',
           value: controller.settings.killSwitch,
           onChanged: settingsLoading
               ? null
@@ -657,57 +812,6 @@ class _KisKrTradingCardState extends State<_KisKrTradingCard> {
   }
 }
 
-class _ScheduleControlCard extends StatelessWidget {
-  const _ScheduleControlCard({required this.controller});
-
-  final DashboardController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final settings = controller.settings;
-    final status = controller.schedulerStatus;
-    return SectionCard(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const _CardHeader(
-          icon: Icons.calendar_month_outlined,
-          title: 'Schedule Control',
-        ),
-        const SizedBox(height: 8),
-        _InfoRow(
-          label: 'Global scheduler',
-          value: settings.schedulerEnabled ? 'ON' : 'OFF',
-          scope: 'GLOBAL',
-        ),
-        _InfoRow(
-          label: 'US schedule enabled',
-          value: status.us.enabledForScheduler ? 'ON' : 'OFF',
-          scope: 'ALPACA / US',
-        ),
-        _InfoRow(
-          label: 'KR schedule enabled',
-          value: settings.kisSchedulerEnabled ? 'ON' : 'OFF',
-          scope: 'KIS / KR',
-        ),
-        _InfoRow(
-          label: 'Next US run',
-          value: _nextRun(status.us),
-          scope: 'ALPACA / US',
-        ),
-        _InfoRow(
-          label: 'Next KR run',
-          value: _nextRun(status.kr),
-          scope: 'KIS / KR',
-        ),
-        _InfoRow(
-          label: 'KR mode summary',
-          value: _krModeSummary(settings),
-          scope: 'KIS / KR',
-        ),
-      ]),
-    );
-  }
-}
-
 class _RiskLimitsCard extends StatefulWidget {
   const _RiskLimitsCard({required this.controller});
 
@@ -722,8 +826,6 @@ class _RiskLimitsCardState extends State<_RiskLimitsCard> {
   final _maxLiveOrders = TextEditingController();
   final _maxPositions = TextEditingController();
   final _maxOrderNotionalPct = TextEditingController();
-  final _maxPositionPct = TextEditingController();
-  final _dailyMaxLossPct = TextEditingController();
   String _lastSignature = '';
   bool _editing = false;
 
@@ -745,8 +847,6 @@ class _RiskLimitsCardState extends State<_RiskLimitsCard> {
     _maxLiveOrders.dispose();
     _maxPositions.dispose();
     _maxOrderNotionalPct.dispose();
-    _maxPositionPct.dispose();
-    _dailyMaxLossPct.dispose();
     super.dispose();
   }
 
@@ -785,20 +885,6 @@ class _RiskLimitsCardState extends State<_RiskLimitsCard> {
           decimal: true,
           onChanged: _markEditing,
         ),
-        _NumberField(
-          label: 'Max position %',
-          scope: 'KIS / KR',
-          controller: _maxPositionPct,
-          decimal: true,
-          onChanged: _markEditing,
-        ),
-        _NumberField(
-          label: 'Daily max loss %',
-          scope: 'GLOBAL',
-          controller: _dailyMaxLossPct,
-          decimal: true,
-          onChanged: _markEditing,
-        ),
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerRight,
@@ -823,8 +909,6 @@ class _RiskLimitsCardState extends State<_RiskLimitsCard> {
       settings.maxLiveOrdersPerDay,
       settings.maxPositions,
       settings.maxOrderNotionalPct,
-      settings.maxPositionPct,
-      settings.dailyMaxLossPct,
     ].join('|');
     if (!force && (_editing || signature == _lastSignature)) return;
     _lastSignature = signature;
@@ -833,8 +917,6 @@ class _RiskLimitsCardState extends State<_RiskLimitsCard> {
     _maxPositions.text = settings.maxPositions.toString();
     _maxOrderNotionalPct.text =
         _formatPercentInput(settings.maxOrderNotionalPct);
-    _maxPositionPct.text = _formatPercentInput(settings.maxPositionPct);
-    _dailyMaxLossPct.text = _formatPercentInput(settings.dailyMaxLossPct);
   }
 
   Future<void> _save() async {
@@ -843,8 +925,6 @@ class _RiskLimitsCardState extends State<_RiskLimitsCard> {
       'max_live_orders_per_day': _intValue(_maxLiveOrders.text),
       'max_positions': _intValue(_maxPositions.text),
       'max_order_notional_pct': _percentValue(_maxOrderNotionalPct.text),
-      'max_position_pct': _percentValue(_maxPositionPct.text),
-      'daily_max_loss_pct': _percentValue(_dailyMaxLossPct.text),
     }..removeWhere((_, value) => value == null || value == '');
     final result = await widget.controller.updateKisAutomationSettings(
       payload,
@@ -867,8 +947,6 @@ class _ExitRulesCard extends StatefulWidget {
 }
 
 class _ExitRulesCardState extends State<_ExitRulesCard> {
-  final _stopLossPct = TextEditingController();
-  final _takeProfitPct = TextEditingController();
   bool _stopLossEnabled = false;
   bool _takeProfitEnabled = false;
   String _lastSignature = '';
@@ -884,13 +962,6 @@ class _ExitRulesCardState extends State<_ExitRulesCard> {
   void didUpdateWidget(covariant _ExitRulesCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncFromSettings();
-  }
-
-  @override
-  void dispose() {
-    _stopLossPct.dispose();
-    _takeProfitPct.dispose();
-    super.dispose();
   }
 
   @override
@@ -915,12 +986,11 @@ class _ExitRulesCardState extends State<_ExitRulesCard> {
                     _stopLossEnabled = value;
                   }),
         ),
-        _NumberField(
-          label: 'Stop-loss %',
+        _InfoRow(
+          label: 'Legacy stop-loss reference',
           scope: 'KIS / KR',
-          controller: _stopLossPct,
-          decimal: true,
-          onChanged: _markEditing,
+          value:
+              '${_formatPercentInput(widget.controller.settings.stopLossPct)}%',
         ),
         _ScopedSwitchTile(
           scope: 'KIS / KR',
@@ -934,12 +1004,11 @@ class _ExitRulesCardState extends State<_ExitRulesCard> {
                     _takeProfitEnabled = value;
                   }),
         ),
-        _NumberField(
-          label: 'Take-profit %',
+        _InfoRow(
+          label: 'Legacy take-profit reference',
           scope: 'KIS / KR',
-          controller: _takeProfitPct,
-          decimal: true,
-          onChanged: _markEditing,
+          value:
+              '${_formatPercentInput(widget.controller.settings.takeProfitPct)}%',
         ),
         if (_takeProfitEnabled &&
             (risk.liveSellArmed ||
@@ -967,10 +1036,6 @@ class _ExitRulesCardState extends State<_ExitRulesCard> {
     );
   }
 
-  void _markEditing() {
-    if (!_editing) setState(() => _editing = true);
-  }
-
   void _syncFromSettings({bool force = false}) {
     final settings = widget.controller.settings;
     final stopLoss = settings.kisLimitedAutoStopLossEnabled ||
@@ -980,24 +1045,18 @@ class _ExitRulesCardState extends State<_ExitRulesCard> {
     final signature = [
       stopLoss,
       takeProfit,
-      settings.stopLossPct,
-      settings.takeProfitPct,
     ].join('|');
     if (!force && (_editing || signature == _lastSignature)) return;
     _lastSignature = signature;
     _stopLossEnabled = stopLoss;
     _takeProfitEnabled = takeProfit;
-    _stopLossPct.text = _formatPercentInput(settings.stopLossPct);
-    _takeProfitPct.text = _formatPercentInput(settings.takeProfitPct);
   }
 
   Future<void> _save() async {
     final result = await widget.controller.updateKisAutomationSettings(
       {
         'stop_loss_enabled': _stopLossEnabled,
-        'stop_loss_pct': _percentValue(_stopLossPct.text),
         'take_profit_enabled': _takeProfitEnabled,
-        'take_profit_pct': _percentValue(_takeProfitPct.text),
       },
       label: 'Exit Rules',
     );
@@ -1018,8 +1077,6 @@ class _AdvancedFlagsCard extends StatelessWidget {
     final settings = controller.settings;
     final risk = controller.schedulerStatus.riskSummary;
     final flags = <_AdvancedFlag>[
-      _AdvancedFlag('dry_run', settings.dryRun),
-      _AdvancedFlag('kill_switch', settings.killSwitch, dangerous: true),
       _AdvancedFlag(
           'kis_scheduler_live_enabled', settings.kisSchedulerLiveEnabled,
           dangerous: true),
@@ -1315,8 +1372,7 @@ class _InfoRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        SizedBox(
-          width: 170,
+        Expanded(
           child: Text(label, style: const TextStyle(color: Colors.white54)),
         ),
         if (scope != null) ...[

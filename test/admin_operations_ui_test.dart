@@ -27,15 +27,13 @@ void main() {
     await tester
         .pumpWidget(MaterialApp(home: AdminScreen(controller: controller)));
     for (final title in [
+      '안전 제어 및 운영 설정',
+      'KIS 주문 관리',
+      '계좌 운영 점검',
+      '사용자 권한 및 계좌 한도',
       '단일 종목 분석',
       '단일 종목 매수',
       '단일 종목 매도',
-      '보유 종목 / 계좌 조회',
-      '주문 내역 / 체결 조회',
-      '운영 로그 / 진단',
-      'Watchlist 분석',
-      '위험관리 / 운영 설정',
-      '관리자 계정 관리'
     ]) {
       await tester.scrollUntilVisible(find.text(title), 250,
           scrollable: find.byType(Scrollable).last);
@@ -48,7 +46,7 @@ void main() {
         scrollable: find.byType(Scrollable).last);
     await tester.tap(find.byKey(const ValueKey('admin-advanced-tools')));
     await tester.pumpAndSettle();
-    expect(find.text('KIS 자동매매 운영 상태'), findsOneWidget);
+    expect(find.text('KIS 자동매매 고급 도구'), findsOneWidget);
     expect(find.text('후보 분석 상세'), findsOneWidget);
     expect(backend.requests, isEmpty);
   });

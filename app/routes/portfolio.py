@@ -1,6 +1,9 @@
-from fastapi import APIRouter, HTTPException
+import math
+
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.brokers.alpaca_client import AlpacaClient
+from app.services.auth_dependencies import require_admin
 from app.services.us_symbol_metadata import enrich_us_symbol_metadata
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
@@ -27,7 +30,8 @@ def _as_float(value) -> float | None:
         text = str(value).strip()
         if not text:
             return None
-        return float(text)
+        amount = float(text)
+        return amount if math.isfinite(amount) else None
     except (TypeError, ValueError):
         return None
 
@@ -55,12 +59,14 @@ def _as_datetime_text(value) -> str | None:
 
 def _position_summary(position) -> dict:
     symbol = (_as_text(getattr(position, "symbol", None)) or "").upper()
-    qty = _as_float(getattr(position, "qty", None)) or 0.0
-    avg_entry_price = _as_float(getattr(position, "avg_entry_price", None)) or 0.0
-    cost_basis = qty * avg_entry_price
-    market_value = _as_float(getattr(position, "market_value", None)) or 0.0
-    unrealized_pl = _as_float(getattr(position, "unrealized_pl", None)) or 0.0
-    unrealized_plpc = _as_float(getattr(position, "unrealized_plpc", None)) or 0.0
+    qty = _as_float(getattr(position, "qty", None))
+    avg_entry_price = _as_float(getattr(position, "avg_entry_price", None))
+    cost_basis = _as_float(getattr(position, "cost_basis", None))
+    if cost_basis is None and qty is not None and avg_entry_price is not None:
+        cost_basis = qty * avg_entry_price
+    market_value = _as_float(getattr(position, "market_value", None))
+    unrealized_pl = _as_float(getattr(position, "unrealized_pl", None))
+    unrealized_plpc = _as_float(getattr(position, "unrealized_plpc", None))
 
     return enrich_us_symbol_metadata({
         "symbol": symbol,
@@ -108,7 +114,12 @@ def _pending_order_summary(order) -> dict | None:
     }
 
 
-@router.get("/summary")
+def _positions_total(positions: list[dict], field: str) -> float | None:
+    values = [position[field] for position in positions]
+    return None if None in values else sum(values)
+
+
+@router.get("/summary", dependencies=[Depends(require_admin)])
 def get_portfolio_summary():
     try:
         broker = AlpacaClient()
@@ -119,12 +130,12 @@ def get_portfolio_summary():
             if item is not None:
                 pending_orders.append(item)
 
-        total_cost_basis = sum(position["cost_basis"] for position in positions)
-        total_market_value = sum(position["market_value"] for position in positions)
-        total_unrealized_pl = sum(position["unrealized_pl"] for position in positions)
-        total_unrealized_plpc = (
-            total_unrealized_pl / total_cost_basis if total_cost_basis > 0 else 0.0
-        )
+        total_cost_basis = _positions_total(positions, "cost_basis")
+        total_market_value = _positions_total(positions, "market_value")
+        total_unrealized_pl = _positions_total(positions, "unrealized_pl")
+        total_unrealized_plpc = None
+        if total_cost_basis is not None and total_unrealized_pl is not None:
+            total_unrealized_plpc = total_unrealized_pl / total_cost_basis if total_cost_basis > 0 else 0.0
 
         return {
             "currency": "USD",

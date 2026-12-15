@@ -37,9 +37,19 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('설정'), findsOneWidget);
+    expect(find.text('전역 안전 제어'), findsOneWidget);
     expect(find.text('언어'), findsOneWidget);
-    expect(find.text('한국투자증권 안전 상태와 수동 실거래 상태입니다.'), findsOneWidget);
+    for (final key in [
+      'settings-desktop-categories',
+      'settings-market-operation'
+    ]) {
+      expect(
+          find.descendant(
+              of: find.byKey(ValueKey(key)),
+              matching: find.text('시장 및 브로커 운영')),
+          findsOneWidget);
+    }
+    expect(find.text('개인 설정'), findsOneWidget);
     expect(find.text('Paper'), findsWidgets);
 
     const strings = AppStrings(AppLanguage.korean);

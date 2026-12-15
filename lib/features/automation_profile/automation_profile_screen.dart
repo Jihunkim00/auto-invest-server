@@ -17,12 +17,14 @@ class AutomationProfileScreen extends StatefulWidget {
     this.appLanguage = AppLanguage.korean,
     this.userScoped = false,
     this.onUserSettingsSaved,
+    this.onProfilesLoaded,
   });
 
   final ApiClient apiClient;
   final AppLanguage appLanguage;
   final bool userScoped;
   final Future<void> Function()? onUserSettingsSaved;
+  final ValueChanged<AutomationStrategyProfileList>? onProfilesLoaded;
 
   @override
   State<AutomationProfileScreen> createState() =>
@@ -107,6 +109,7 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
         _error = null;
         if (!keepBusy) _busy = false;
       });
+      widget.onProfilesLoaded?.call(result);
       return result;
     } catch (error) {
       if (!mounted) return null;
@@ -324,7 +327,11 @@ class _AutomationProfileScreenState extends State<AutomationProfileScreen> {
     final short = int.tryParse(_gptShortController.text.trim());
     final long = int.tryParse(_gptLongController.text.trim());
     final days = int.tryParse(_gptEventController.text.trim());
-    if (short == null || long == null || short < 1 || long > 120 || short >= long) {
+    if (short == null ||
+        long == null ||
+        short < 1 ||
+        long > 120 ||
+        short >= long) {
       return 'GPT 단기·장기 분석 시간은 1~120분이며 단기가 장기보다 짧아야 합니다.';
     }
     if (days == null || days < 0 || days > 30) {

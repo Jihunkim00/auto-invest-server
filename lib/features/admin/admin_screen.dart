@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/widgets/responsive_layout.dart';
 import '../analysis/analysis_screen.dart';
 import '../dashboard/dashboard_controller.dart';
 import '../dashboard/manual_order_screen.dart';
@@ -9,28 +10,33 @@ import '../dashboard/widgets/broker_context_controls.dart';
 import '../logs/logs_screen.dart';
 import '../settings/settings_screen.dart';
 import 'admin_operation_screens.dart';
+import 'admin_research_diagnostics.dart';
 import 'admin_user_management_panel.dart';
 
 class AdminScreen extends StatelessWidget {
-  const AdminScreen({super.key, required this.controller, this.onLogout});
+  const AdminScreen(
+      {super.key, required this.controller, this.onLogout, this.accountName});
   final DashboardController controller;
   final Future<void> Function()? onLogout;
+  final String? accountName;
 
   void _open(BuildContext context, String title, Widget screen) {
-    if (controller.regularUserHomeBootstrapStarted) return;
+    if (controller.isRegularUserSession) return;
     Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) =>
             Scaffold(appBar: AppBar(title: Text(title)), body: screen)));
   }
 
   void _openOrder(BuildContext context, String side) {
-    if (controller.regularUserHomeBootstrapStarted) return;
+    if (controller.isRegularUserSession) return;
     controller.setOrderTicketSide(side);
     controller.setKisLiveConfirmation(false);
     controller.setKisGuardedRunConfirmation(false);
     _open(
         context,
-        side == 'sell' ? '단일 종목 매도' : '단일 종목 매수',
+        controller.strings.isKorean
+            ? (side == 'sell' ? '단일 종목 매도' : '단일 종목 매수')
+            : (side == 'sell' ? 'Manual sell' : 'Manual buy'),
         AdminOperationScreen(
             controller: controller, operation: AdminOperation.manualOrder));
   }
@@ -49,124 +55,193 @@ class AdminScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-        animation: controller,
-        builder: (context, _) => Scaffold(
-              appBar: AppBar(title: const Text('관리자 도구')),
-              body: controller.regularUserHomeBootstrapStarted
-                  ? const Center(child: Text('관리자 권한이 필요합니다.'))
-                  : ListView(padding: const EdgeInsets.all(16), children: [
-                      const Text('관리자 전용 · 분석과 조회는 실주문을 제출하지 않습니다.',
-                          style: TextStyle(color: Colors.white70)),
-                      const SizedBox(height: 12),
-                      GlobalBrokerSelector(controller: controller),
-                      const SizedBox(height: 12),
-                      _AdminGroup(title: '빠른 작업', items: [
-                        _item(
-                            context,
-                            'admin-open-analysis',
-                            Icons.analytics_outlined,
-                            '단일 종목 분석',
-                            AdminSingleSymbolAnalysisScreen(
-                                controller: controller),
-                            subtitle: '분석 전용 · 실주문 없음'),
-                        _AdminItem(
-                            key: const ValueKey('admin-open-manual-trading'),
-                            icon: Icons.add_shopping_cart,
-                            title: '단일 종목 매수',
-                            subtitle: 'KIS 실거래 · 검증과 최종 확인 필요',
-                            onTap: () => _openOrder(context, 'buy')),
-                        _AdminItem(
-                            key: const ValueKey('admin-open-manual-sell'),
-                            icon: Icons.sell_outlined,
-                            title: '단일 종목 매도',
-                            subtitle: 'KIS 실거래 · 보유 수량 검증과 최종 확인 필요',
-                            onTap: () => _openOrder(context, 'sell')),
-                      ]),
-                      _AdminGroup(title: '조회 및 관리', items: [
-                        _item(
-                            context,
-                            'admin-open-portfolio',
-                            Icons.account_balance_wallet_outlined,
-                            '보유 종목 / 계좌 조회',
-                            AdminOperationScreen(
-                                controller: controller,
-                                operation: AdminOperation.account),
-                            subtitle: '조회 전용 · 선택한 브로커의 잔고와 평가손익'),
-                        _item(
-                            context,
-                            'admin-open-orders',
-                            Icons.receipt_long_outlined,
-                            '주문 내역 / 체결 조회',
-                            AdminOperationScreen(
-                                controller: controller,
-                                operation: AdminOperation.orders),
-                            subtitle: 'KIS 주문 상태 · 주문번호 · 동기화'),
-                        _item(
-                            context,
-                            'admin-open-logs',
-                            Icons.monitor_heart_outlined,
-                            '운영 로그 / 진단',
-                            LogsScreen(controller: controller),
-                            subtitle:
-                                'BUY / SELL / HOLD · 차단 사유 · scheduler 상태'),
-                        _item(
-                            context,
-                            'admin-open-watchlist',
-                            Icons.manage_search,
-                            'Watchlist 분석',
-                            WatchlistScreen(
-                                controller: controller,
-                                onOpenManualOrder: () => _open(context, '수동 주문',
-                                    TradingScreen(controller: controller)))),
-                        _item(
-                            context,
-                            'admin-open-settings',
-                            Icons.settings_outlined,
-                            '위험관리 / 운영 설정',
-                            SettingsScreen(
-                                controller: controller, onLogout: onLogout)),
-                        _item(
-                            context,
-                            'admin-open-accounts',
-                            Icons.manage_accounts_outlined,
-                            '관리자 계정 관리',
-                            ListView(
-                                padding: const EdgeInsets.all(16),
-                                children: [
-                                  AdminUserManagementPanel(
-                                      apiClient: controller.apiClient),
-                                ])),
-                      ]),
-                      Card(
-                          child: ExpansionTile(
-                        key: const ValueKey('admin-advanced-tools'),
-                        title: const Text('고급 도구 / 진단'),
-                        leading: const Icon(Icons.build_outlined),
-                        children: [
-                          _item(
-                              context,
-                              'admin-open-test4',
-                              Icons.tune,
-                              'KIS 자동매매 운영 상태',
-                              TestLabScreen(controller: controller),
-                              subtitle: '기존 테스트 도구와 scheduler 운영 화면'),
-                          _item(
-                              context,
-                              'admin-open-decision-review',
-                              Icons.rule_outlined,
-                              '후보 분석 상세',
-                              AnalysisScreen(
-                                  controller: controller,
-                                  onOpenManualOrder: () => _open(
-                                      context,
-                                      '수동 주문',
-                                      TradingScreen(controller: controller)),
-                                  onOpenDashboard: () =>
-                                      Navigator.of(context).pop())),
-                        ],
-                      )),
-                    ]),
-            ));
+      animation: controller,
+      builder: (context, _) {
+        final ko = controller.strings.isKorean;
+        String label(String korean, String english) => ko ? korean : english;
+        return Scaffold(
+          appBar: AppBar(title: Text(label('관리자 도구', 'Administration'))),
+          body: controller.isRegularUserSession
+              ? Center(
+                  child: Text(label(
+                      '관리자 권한이 필요합니다.', 'Administrator access required.')))
+              : LayoutBuilder(builder: (context, constraints) {
+                  final size = ViewportSize.fromWidth(constraints.maxWidth);
+                  return Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                          maxWidth:
+                              size.isDesktop ? size.dashboardMaxWidth : 1040),
+                      child: ListView(
+                          padding: const EdgeInsets.all(16),
+                          children: [
+                            GlobalBrokerSelector(controller: controller),
+                            const SizedBox(height: 12),
+                            ResponsiveColumns(
+                              key: const ValueKey('admin-operation-groups'),
+                              columns: size == ViewportSize.wideDesktop
+                                  ? 3
+                                  : size.isDesktop
+                                      ? 2
+                                      : 1,
+                              children: [
+                                _AdminGroup(
+                                    title: label('시스템 운영', 'System operations'),
+                                    items: [
+                                      _item(
+                                          context,
+                                          'admin-open-settings',
+                                          Icons.settings_outlined,
+                                          label('안전 제어 및 운영 설정',
+                                              'Safety and operation settings'),
+                                          SettingsScreen(
+                                              controller: controller,
+                                              onLogout: onLogout,
+                                              accountName: accountName)),
+                                      _item(
+                                          context,
+                                          'admin-open-orders',
+                                          Icons.receipt_long_outlined,
+                                          label('KIS 주문 관리',
+                                              'KIS order management'),
+                                          AdminOperationScreen(
+                                              controller: controller,
+                                              operation: AdminOperation.orders),
+                                          subtitle: label('주문 상태, 동기화, 취소',
+                                              'Order status, reconciliation and cancellation')),
+                                      _item(
+                                          context,
+                                          'admin-open-portfolio',
+                                          Icons.monitor_heart_outlined,
+                                          label('계좌 운영 점검',
+                                              'Account operations review'),
+                                          AdminOperationScreen(
+                                              controller: controller,
+                                              operation:
+                                                  AdminOperation.account),
+                                          subtitle: label('보유 종목 관리 및 점검',
+                                              'Position review and diagnostics')),
+                                    ]),
+                                _AdminGroup(
+                                    title: label(
+                                        '사용자 및 계좌 관리', 'Users and accounts'),
+                                    items: [
+                                      _item(
+                                          context,
+                                          'admin-open-accounts',
+                                          Icons.manage_accounts_outlined,
+                                          label('사용자 권한 및 계좌 한도',
+                                              'User authorization and account limits'),
+                                          ListView(
+                                              padding: const EdgeInsets.all(16),
+                                              children: [
+                                                AdminUserManagementPanel(
+                                                    apiClient:
+                                                        controller.apiClient),
+                                              ])),
+                                    ]),
+                                _AdminGroup(
+                                    title: label('수동 거래', 'Manual trading'),
+                                    items: [
+                                      _item(
+                                          context,
+                                          'admin-open-analysis',
+                                          Icons.analytics_outlined,
+                                          label('단일 종목 분석',
+                                              'Single-symbol analysis'),
+                                          AdminSingleSymbolAnalysisScreen(
+                                              controller: controller)),
+                                      _AdminItem(
+                                          key: const ValueKey(
+                                              'admin-open-manual-trading'),
+                                          icon: Icons.add_shopping_cart,
+                                          title: label('단일 종목 매수',
+                                              'Buy a single symbol'),
+                                          subtitle: label(
+                                              'KIS 실거래 · 검증과 최종 확인 필요',
+                                              'KIS live · validation and confirmation required'),
+                                          onTap: () =>
+                                              _openOrder(context, 'buy')),
+                                      _AdminItem(
+                                          key: const ValueKey(
+                                              'admin-open-manual-sell'),
+                                          icon: Icons.sell_outlined,
+                                          title: label('단일 종목 매도',
+                                              'Sell a single symbol'),
+                                          subtitle: label(
+                                              'KIS 실거래 · 보유 수량 검증과 최종 확인 필요',
+                                              'KIS live · holdings validation and confirmation required'),
+                                          onTap: () =>
+                                              _openOrder(context, 'sell')),
+                                    ]),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Card(
+                                child: ExpansionTile(
+                              key: const ValueKey('admin-advanced-tools'),
+                              leading: const Icon(Icons.bug_report_outlined),
+                              title: Text(label('연구 및 API 진단',
+                                  'Research and API diagnostics')),
+                              children: [
+                                _item(
+                                    context,
+                                    'admin-open-request-diagnostics',
+                                    Icons.insights_outlined,
+                                    label('KIS 요청 및 GPT 연구 상태',
+                                        'KIS requests and GPT research'),
+                                    AdminResearchDiagnostics(
+                                        controller: controller)),
+                                _item(
+                                    context,
+                                    'admin-open-logs',
+                                    Icons.monitor_heart_outlined,
+                                    label('운영 로그 및 준비 상태',
+                                        'Operations logs and readiness'),
+                                    LogsScreen(controller: controller)),
+                                _item(
+                                    context,
+                                    'admin-open-watchlist',
+                                    Icons.manage_search,
+                                    label('관심종목 분석', 'Watchlist analysis'),
+                                    WatchlistScreen(
+                                        controller: controller,
+                                        onOpenManualOrder: () => _open(
+                                            context,
+                                            label('수동 주문', 'Manual order'),
+                                            TradingScreen(
+                                                controller: controller)))),
+                                _item(
+                                    context,
+                                    'admin-open-decision-review',
+                                    Icons.rule_outlined,
+                                    label('후보 분석 상세', 'Candidate analysis'),
+                                    AnalysisScreen(
+                                        controller: controller,
+                                        onOpenManualOrder: () => _open(
+                                            context,
+                                            label('수동 주문', 'Manual order'),
+                                            TradingScreen(
+                                                controller: controller)),
+                                        onOpenDashboard: () =>
+                                            Navigator.of(context).pop())),
+                                _item(
+                                    context,
+                                    'admin-open-test4',
+                                    Icons.tune,
+                                    label('KIS 자동매매 고급 도구',
+                                        'Advanced KIS automation tools'),
+                                    TestLabScreen(controller: controller)),
+                              ],
+                            )),
+                          ]),
+                    ),
+                  );
+                }),
+        );
+      },
+    );
   }
 }
 

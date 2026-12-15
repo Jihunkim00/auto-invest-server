@@ -1,10 +1,11 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from app.brokers.alpaca_client import AlpacaClient
+from app.services.auth_dependencies import require_admin
 
 router = APIRouter(prefix="/account", tags=["account"])
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_admin)])
 def get_account():
     try:
         broker = AlpacaClient()

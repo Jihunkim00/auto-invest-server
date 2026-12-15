@@ -16,12 +16,14 @@ void main() {
     final kis = DashboardController(ApiClient(), autoload: false)
       ..marketRegime = _regime(2);
     await tester.pumpWidget(_home(kis));
-    // Home places positions and real execution history before market context.
+    final market = find.byKey(const ValueKey('home-market-regime-details'));
     await tester.dragUntilVisible(
-      find.byKey(const ValueKey('home-market-regime-gauge-card')),
+      market,
       find.byKey(const ValueKey('home-simple-scroll-view')),
       const Offset(0, -250),
     );
+    await tester.tap(market);
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('home-market-regime-gauge-card')),
         findsOneWidget);
     kis.dispose();

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+import 'package:auto_invest_dashboard/app.dart';
 import 'package:auto_invest_dashboard/core/network/api_client.dart';
 import 'package:auto_invest_dashboard/core/theme/app_theme.dart';
 import 'package:auto_invest_dashboard/features/dashboard/dashboard_controller.dart';
@@ -13,253 +14,217 @@ import 'package:auto_invest_dashboard/features/home/home_screen.dart';
 import 'package:auto_invest_dashboard/models/auth_session.dart';
 import 'package:auto_invest_dashboard/models/ops_settings.dart';
 import 'package:auto_invest_dashboard/models/portfolio_summary.dart';
+import 'package:auto_invest_dashboard/models/scheduler_status.dart';
 import 'package:auto_invest_dashboard/models/trade_fill_history.dart';
 import 'package:auto_invest_dashboard/models/user_broker_account_snapshot.dart';
 
 void main() {
-  testWidgets('compact LIVE safety and all five desktop metrics share a row',
+  testWidgets('active profile and canonical stop use the scheduler status',
       (tester) async {
-    final controller = _controller(_FakeApi())..settings = _liveSettings;
-    await _mount(tester, controller);
-    final mode = find.byKey(const ValueKey('home-operation-mode-card'));
-    expect(tester.getSize(mode).height, lessThanOrEqualTo(125));
-    expect(
-        find.descendant(of: mode, matching: find.text('LIVE')), findsOneWidget);
-    expect(find.descendant(of: mode, matching: find.text('긴급 정지 ON')),
-        findsOneWidget);
-    expect(find.descendant(of: mode, matching: find.text('실거래 차단')),
-        findsOneWidget);
-    expect(find.descendant(of: mode, matching: find.text('실주문 허용 ON')),
-        findsOneWidget);
-    final card = find.byKey(const ValueKey('home-portfolio-card'));
-    final labels = ['총자산', '보유주식 평가액', '예수금', '주문가능', '평가손익'];
-    final tops = [
-      for (final label in labels)
-        tester
-            .getTopLeft(find.descendant(of: card, matching: find.text(label)))
-            .dy
-    ];
-    expect(tops.toSet(), hasLength(1));
-    expect(tester.takeException(), isNull);
-    controller.dispose();
-  });
-
-  for (final width in [320.0, 375.0, 600.0]) {
-    testWidgets('home cards avoid overflow at width $width and larger text',
-        (tester) async {
-      final controller = _controller(_FakeApi(), positions: 5)
-        ..settings = _liveSettings;
-      await _mount(tester, controller, width: width, textScale: 1.3);
-      await _show(
-          tester, find.byKey(const ValueKey('home-trade-history-card')));
-      await tester.tap(find.byKey(const ValueKey('home-trade-history-toggle')));
-      await tester.pumpAndSettle();
-      await _show(tester,
-          find.byKey(const ValueKey('home-latest-ai-decision-card-surface')));
-      expect(tester.takeException(), isNull);
-      controller.dispose();
-    });
-  }
-
-  testWidgets(
-      'user LIVE safety comes from the user and selected scheduler provider',
-      (tester) async {
-    final controller = _controller(_FakeApi())
-      ..userTradingSettings = {
-        'auto_trading_enabled': true,
-        'auto_trading_provider': 'alpaca',
-        'live_trading_enabled': true,
-        'kill_switch': true,
-      };
-    await _mount(tester, controller);
-    await tester.pumpWidget(MaterialApp(
-        theme: AppTheme.darkTheme,
-        home: Scaffold(
-            body: HomeScreen(
-                controller: controller,
-                readOnlyUser: true,
-                userTradingMode: 'live'))));
+    final controller = _SafetyController(_FakeApi())
+      ..schedulerStatusLoaded = true
+      ..schedulerStatus = SchedulerStatus.fromJson({
+        'canonical_scheduler_active': true,
+        'current_operation_mode': 'live',
+        'next_profile_run_at': '2026-12-14T04:30:00Z',
+        'active_profile': {
+          'id': 4,
+          'name': 'Production profile',
+          'provider': 'kis',
+          'market': 'KR',
+          'gpt_analysis_runtime': {'v1_model': 'production-model'},
+        },
+      });
+    await _mount(tester, controller, app: true);
+    expect(find.text('Production profile'), findsOneWidget);
+    expect(find.textContaining('Pattern C V1'), findsOneWidget);
+    expect(find.textContaining('KST 13:30'), findsOneWidget);
+    final stop = find.byKey(const ValueKey('home-emergency-stop'));
+    await tester.tap(stop);
     await tester.pumpAndSettle();
-    final mode = find.byKey(const ValueKey('home-operation-mode-card'));
-    expect(
-        find.descendant(of: mode, matching: find.text('LIVE')), findsOneWidget);
-    expect(find.descendant(of: mode, matching: find.text('긴급 정지 ON')),
-        findsOneWidget);
-    expect(find.descendant(of: mode, matching: find.text('긴급 정지 ON · 실거래 차단')),
-        findsOneWidget);
-    expect(find.descendant(of: mode, matching: find.text('KIS 스케줄러 OFF')),
-        findsOneWidget);
-    controller.dispose();
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.modeStops, 0);
+    await tester.tap(stop);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+    await tester.pumpAndSettle();
+    expect(controller.modeStops, 1);
+    expect(controller.legacyStops, 0);
   });
 
-  for (final count in [0, 1, 5]) {
-    testWidgets('positions $count are compact and additional positions expand',
-        (tester) async {
-      final controller = _controller(_FakeApi(), positions: count);
-      await _mount(tester, controller);
-      final card = find.byKey(const ValueKey('home-positions-card'));
-      if (count == 0) {
-        expect(tester.getSize(card).height, lessThan(105));
-      } else {
-        expect(find.text('가짜종목0 (FAKE0)'), findsOneWidget);
-      }
-      if (count > 3) {
-        expect(find.text('가짜종목4 (FAKE4)'), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('home-positions-toggle')));
-        await tester.pumpAndSettle();
-        expect(find.text('가짜종목4 (FAKE4)'), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('home-positions-toggle')));
-        await tester.pumpAndSettle();
-        expect(find.text('가짜종목4 (FAKE4)'), findsNothing);
-      }
-      controller.dispose();
-    });
-  }
-
-  testWidgets(
-      'history starts collapsed, expands, filters on server and loads more',
+  testWidgets('Home keeps compact account metrics, safety and the latest AI decision',
       (tester) async {
     final api = _FakeApi();
-    final controller = _controller(api);
+    final controller = _controller(api, positions: 5)..settings = _liveSettings;
     await _mount(tester, controller);
-    expect(find.byKey(const ValueKey('trade-period-today')), findsNothing);
-    expect(find.textContaining('오늘 25건'), findsOneWidget);
-    expect(find.byKey(const ValueKey('trade-fill-kis:1')), findsOneWidget);
-    expect(find.byKey(const ValueKey('trade-fill-kis:3')), findsNothing);
-    // The compact preview itself is part of the card's expansion target.
-    await tester.tap(find.byKey(const ValueKey('trade-fill-kis:1')));
+    final card = find.byKey(const ValueKey('home-portfolio-card'));
+    for (final label in ['총자산', '평가손익', '보유 종목 수', '₩350,000']) {
+      expect(find.descendant(of: card, matching: find.text(label)), findsOneWidget);
+    }
+    expect(find.text('현금 잔액'), findsNothing);
+    expect(find.textContaining('FAKE0'), findsNothing);
+    expect(find.byKey(const ValueKey('assets-completed-fills')), findsNothing);
+    expect(find.byKey(const ValueKey('home-latest-ai-decision-card-surface')), findsOneWidget);
+    final mode = find.byKey(const ValueKey('home-operation-mode-card'));
+    for (final text in ['LIVE', '긴급 정지 ON', '실거래 차단']) {
+      expect(find.descendant(of: mode, matching: find.text(text)), findsOneWidget);
+    }
+    controller.settings = _liveSettings.copyWith(killSwitch: false);
+    controller.userTradingSettings = {
+      'auto_trading_enabled': true,
+      'auto_trading_provider': 'alpaca',
+      'live_trading_enabled': true,
+      'kill_switch': true,
+    };
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.darkTheme,
+      home: Scaffold(
+        body: HomeScreen(
+          controller: controller,
+          readOnlyUser: true,
+          userTradingMode: 'live',
+        ),
+      ),
+    ));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('trade-fill-kis:3')), findsOneWidget);
+    for (final text in ['LIVE', '긴급 정지 ON · 실거래 차단', 'KIS 스케줄러 OFF']) {
+      expect(find.descendant(of: mode, matching: find.text(text)), findsOneWidget);
+    }
+    expect(api.calls, isEmpty);
+    controller.dispose();
+  });
+
+  for (final width in [320.0, 375.0, 1280.0]) {
+    testWidgets('Home and Assets fit width $width and larger text', (tester) async {
+      final api = _FakeApi();
+      final controller = _controller(api, positions: 5)..settings = _liveSettings;
+      await _mount(tester, controller, app: true, width: width, textScale: 1.3);
+      await tester.tap(find.byKey(const ValueKey('home-open-assets')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('asset-holding-FAKE0')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('asset-holding-FAKE0')));
+      await tester.pumpAndSettle();
+      if (width < 1024) {
+        expect(find.text('평균 매입가'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('assets-account-details')));
+        await tester.pumpAndSettle();
+      } else {
+        expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('평균 매입가')), findsOneWidget);
+        await tester.tap(find.text('닫기'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('assets-desktop-account-details')), findsOneWidget);
+      }
+      expect(find.text('₩150,000'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('assets-performance-tab')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('assets-performance-limited')), findsOneWidget);
+      expect(api.calls, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Transactions loads on demand and keeps pending orders apart from fills', (tester) async {
+    final api = _FakeApi();
+    final controller = _controller(api, positions: 1);
+    await _mount(tester, controller, app: true);
+    await tester.tap(find.byKey(const ValueKey('home-open-assets')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('assets-completed-fills')), findsNothing);
+    expect(api.calls, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('assets-transactions-tab')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('assets-open-order-pending-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trade-fill-kis:1')), findsOneWidget);
     expect(find.textContaining('2026-11-09 10:01:00 KST'), findsWidgets);
-    expect(find.textContaining('부분 체결'), findsWidgets);
+    expect(find.textContaining('부분 체결'), findsOneWidget);
+    expect(api.calls.single['offset'], 0);
+    await tester.tap(find.byIcon(Icons.home_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('desktop-destination-2')));
+    await tester.pumpAndSettle();
+    expect(api.calls, hasLength(1));
+
     for (final period in ['week', 'month', 'year', 'today']) {
       await tester.tap(find.byKey(ValueKey('trade-period-$period')));
       await tester.pumpAndSettle();
       expect(api.calls.last['period'], period);
     }
     final more = find.byKey(const ValueKey('trade-history-more'));
-    await _show(tester, more);
+    await tester.ensureVisible(more);
     await tester.tap(more);
     await tester.pumpAndSettle();
     expect(api.calls.last['offset'], 20);
     expect(api.calls.last['asOf'], '2026-11-09T15:00:00+09:00');
-    expect(controller.tradeFills, hasLength(4));
-    // A repeated fill returned at a page boundary is rendered once.
     expect(controller.tradeFills.map((fill) => fill.id).toSet(), hasLength(4));
-    await _show(
-        tester, find.byKey(const ValueKey('home-trade-history-toggle')));
-    await tester.tap(find.byKey(const ValueKey('home-trade-history-toggle')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('trade-period-today')), findsNothing);
-    expect(api.calls, hasLength(6));
-    controller.dispose();
   });
 
-  testWidgets('history error and retry stay separate from portfolio and AI',
-      (tester) async {
-    final api = _FakeApi()..fail = true;
+  testWidgets('Loading and unavailable fills stay distinct from a verified empty period', (tester) async {
+    final first = Completer<TradeFillPage>();
+    final api = _FakeApi()..pending = first;
     final controller = _controller(api);
-    await _mount(tester, controller);
-    expect(find.byKey(const ValueKey('trade-history-retry')), findsOneWidget);
-    expect(find.textContaining('선택한 기간에 체결된 거래가 없습니다.'), findsNothing);
-    expect(find.byKey(const ValueKey('home-portfolio-card')), findsOneWidget);
-    expect(find.byKey(const ValueKey('home-latest-ai-decision-card-surface')),
-        findsOneWidget);
-    api.fail = false;
-    await tester.tap(find.byKey(const ValueKey('trade-history-retry')));
+    await _mount(tester, controller, app: true);
+    await tester.tap(find.byKey(const ValueKey('home-open-assets')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('오늘 25건'), findsOneWidget);
-    expect(find.byKey(const ValueKey('trade-history-retry')), findsNothing);
-    controller.dispose();
-  });
-
-  testWidgets('history loading and empty states and pull to refresh',
-      (tester) async {
-    final response = Completer<TradeFillPage>();
-    final api = _FakeApi()..pending = response;
-    final controller = _controller(api);
-    await _mount(tester, controller, settle: false);
+    await tester.tap(find.byKey(const ValueKey('assets-transactions-tab')));
+    await tester.pump();
+    await tester.pump();
+    final empty = find.text('선택한 기간에 실제 체결 내역이 없습니다.');
     expect(find.byKey(const ValueKey('trade-history-loading')), findsOneWidget);
-    expect(find.textContaining('선택한 기간에 체결된 거래가 없습니다.'), findsNothing);
-    response.complete(_page(empty: true));
+    expect(empty, findsNothing);
     api.pending = null;
+    first.complete(_page(empty: true));
     await tester.pumpAndSettle();
-    expect(find.text('오늘 체결 0건'), findsOneWidget);
-    final refresh =
-        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
-    // User refresh avoids administrator startup requests in this isolated UI.
-    await tester.pumpWidget(MaterialApp(
-        theme: AppTheme.darkTheme,
-        home: Scaffold(
-            body: HomeScreen(controller: controller, readOnlyUser: true))));
-    final userRefresh =
-        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
-    expect(refresh.onRefresh, isNotNull);
-    await userRefresh.onRefresh();
+    expect(empty, findsOneWidget);
+
+    final refresh = find.byKey(const ValueKey('trade-history-refresh'));
+    final retry = find.byKey(const ValueKey('trade-history-retry'));
+    api.fail = true;
+    await tester.tap(refresh);
     await tester.pumpAndSettle();
-    expect(api.calls, hasLength(2));
-    expect(find.textContaining('오늘 25건'), findsOneWidget);
-    controller.dispose();
+    expect(retry, findsOneWidget);
+    api.fail = false;
+    for (final error in {
+      'not_connected': '한국투자증권 계좌 연결이 필요합니다.',
+      'authentication_failed': '한국투자증권 인증을 확인해 주세요.',
+      'error': '거래 내역을 불러오지 못했습니다.',
+      'incomplete': '일부 거래 내역을 확인하지 못했습니다.',
+    }.entries) {
+      api.brokerStatus = error.key;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.text(error.value), findsOneWidget);
+      expect(empty, findsNothing);
+      expect(find.byKey(const ValueKey('trade-history-buy-total')), findsNothing);
+      expect(find.text('₩350,000'), findsOneWidget);
+    }
+    api.brokerStatus = null;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('체결 25건'), findsOneWidget);
   });
 
-  testWidgets(
-      'broker history emphasizes title count totals and one recent trade',
-      (tester) async {
-    final api = _FakeApi();
-    final controller = _controller(api);
-    await _mount(tester, controller);
-    final title = tester.widget<Text>(find.text('거래 내역'));
-    final count =
-        tester.widget<Text>(find.byKey(const ValueKey('trade-history-count')));
-    final amount = tester
-        .widget<Text>(find.byKey(const ValueKey('trade-history-buy-total')));
-    expect(title.style!.fontWeight!.value,
-        greaterThanOrEqualTo(FontWeight.bold.value));
-    expect(count.style!.fontSize, greaterThanOrEqualTo(20));
-    expect(count.style!.fontWeight, FontWeight.w900);
-    expect(amount.style!.fontWeight, FontWeight.w800);
-    expect(amount.style!.color, AppTheme.danger);
-    expect(find.byKey(const ValueKey('trade-fill-kis:1')), findsOneWidget);
-    expect(find.byKey(const ValueKey('trade-fill-kis:2')), findsNothing);
-    expect(api.calls.single['period'], 'today');
-    await tester.tap(find.byKey(const ValueKey('trade-history-refresh')));
+  testWidgets('An empty stale account preserves legitimate zeros and the last successful timestamp', (tester) async {
+    final controller = _controller(_FakeApi())
+      ..krPortfolioSummary = PortfolioSummary(
+        currency: 'KRW', positionsCount: 0, pendingOrdersCount: 0, totalCostBasis: 0,
+        totalMarketValue: 0, totalUnrealizedPl: 0, totalUnrealizedPlpc: 0, cash: 0,
+        positions: [], pendingOrders: [], totalAssetValue: 0,
+        environment: 'live', isStale: true, staleAccountSnapshotAt: DateTime.utc(2026, 12, 14, 1),
+      );
+    await _mount(tester, controller, app: true);
+    await tester.tap(find.byKey(const ValueKey('home-open-assets')));
     await tester.pumpAndSettle();
-    expect(api.calls, hasLength(2));
-    await tester.tap(find.byKey(const ValueKey('trade-history-expand')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('trade-fill-kis:2')), findsOneWidget);
-    expect(find.text('한국투자증권 계좌 체결 · KST'), findsOneWidget);
-    final chip = tester
-        .widget<ChoiceChip>(find.byKey(const ValueKey('trade-period-today')));
-    expect(chip.selectedColor, AppTheme.primaryAccent);
-    expect(
-        tester
-            .getSize(find.byKey(const ValueKey('home-operation-mode-card')))
-            .height,
-        lessThanOrEqualTo(125));
-    controller.dispose();
+    final contextBar = find.byKey(const ValueKey('desktop-context-bar'));
+    for (final label in ['KIS', 'KR', 'LIVE']) {
+      expect(find.descendant(of: contextBar, matching: find.text(label)), findsOneWidget);
+    }
+    expect(find.text('KRW'), findsOneWidget);
+    expect(find.textContaining('2026-12-14 10:00:00 KST'), findsOneWidget);
+    expect(find.text('이전 계좌 정보'), findsOneWidget);
+    expect(find.text('₩0'), findsWidgets);
+    expect(find.text('보유 종목 없음'), findsOneWidget);
   });
-
-  for (final entry in {
-    'not_connected': '한국투자증권 계좌 연결이 필요합니다.',
-    'authentication_failed': '한국투자증권 인증을 확인해 주세요.',
-    'error': '거래 내역을 불러오지 못했습니다.',
-    'incomplete': '일부 거래 내역을 확인하지 못했습니다.',
-  }.entries) {
-    testWidgets('broker ${entry.key} is distinct from successful zero trades',
-        (tester) async {
-      final api = _FakeApi()..brokerStatus = entry.key;
-      final controller = _controller(api);
-      await _mount(tester, controller);
-      expect(find.text(entry.value), findsOneWidget);
-      expect(find.textContaining('체결 0건'), findsNothing);
-      expect(find.text('매수 ₩0'), findsNothing);
-      expect(find.byKey(const ValueKey('home-portfolio-card')), findsOneWidget);
-      expect(find.byKey(const ValueKey('home-latest-ai-decision-card-surface')),
-          findsOneWidget);
-      controller.dispose();
-    });
-  }
 
   test('regular user KIS GET targets only the authenticated user endpoint',
       () async {
@@ -395,29 +360,15 @@ void main() {
 }
 
 Future<void> _mount(WidgetTester tester, DashboardController controller,
-    {double width = 1280, double textScale = 1, bool settle = true}) async {
+    {double width = 1280, double textScale = 1, bool app = false}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, 1600);
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(MaterialApp(
-    theme: AppTheme.darkTheme,
-    home: MediaQuery(
-        data: MediaQueryData(
-            size: Size(width, 1600), textScaler: TextScaler.linear(textScale)),
-        child: Scaffold(body: HomeScreen(controller: controller))),
-  ));
-  await tester.pump();
-  if (settle) await tester.pumpAndSettle();
-}
-
-Future<void> _show(WidgetTester tester, Finder finder) async {
-  await tester.dragUntilVisible(
-      finder,
-      find.byKey(const ValueKey('home-simple-scroll-view')),
-      const Offset(0, -300),
-      maxIteration: 25);
-  await tester.ensureVisible(finder);
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  await tester.pumpWidget(app ? AutoInvestApp(controller: controller)
+      : MaterialApp(theme: AppTheme.darkTheme, home: Scaffold(body: HomeScreen(controller: controller))));
   await tester.pumpAndSettle();
 }
 
@@ -426,7 +377,12 @@ DashboardController _controller(_FakeApi api, {int positions = 0}) =>
       ..portfolioLoaded = true
       ..krPortfolioSummary = PortfolioSummary.fromJson({
         'currency': 'KRW',
+        'total_asset_value': 350000,
         'total_market_value': 123456,
+        'environment': 'live',
+        'pending_orders': [
+          {'id': 'pending-1', 'symbol': 'PENDING', 'status': 'accepted', 'qty': 1},
+        ],
         'total_unrealized_pl': -123,
         'cash': 200000,
         'orderable_cash': 150000,
@@ -525,5 +481,24 @@ class _FakeApi extends ApiClient {
     }
     if (pending != null) return pending!.future;
     return _page(more: offset > 0, provider: provider);
+  }
+}
+
+class _SafetyController extends DashboardController {
+  _SafetyController(super.apiClient) : super(autoload: false);
+
+  int modeStops = 0;
+  int legacyStops = 0;
+
+  @override
+  Future<ActionResult> turnOffAutomationMode({String? reason}) async {
+    modeStops += 1;
+    return const ActionResult(success: true, message: 'Stopped');
+  }
+
+  @override
+  Future<ActionResult> toggleKillSwitch(bool value) async {
+    legacyStops += 1;
+    return const ActionResult(success: true, message: 'Stopped');
   }
 }

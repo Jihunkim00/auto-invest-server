@@ -13,12 +13,14 @@ class SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cards = Theme.of(context).cardTheme;
     return Material(
-      color: AppTheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: const BorderSide(color: AppTheme.hairline),
-      ),
+      color: cards.color ?? AppTheme.surface,
+      shape: cards.shape ??
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+            side: const BorderSide(color: AppTheme.hairline),
+          ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: padding,

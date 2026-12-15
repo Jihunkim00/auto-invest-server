@@ -24,6 +24,7 @@ class PortfolioSummary {
     this.cashKnown = true,
     this.marketValueKnown = true,
     this.unrealizedPlKnown = true,
+    this.costBasisKnown = true,
     this.balanceUnavailable = false,
     this.positionsUnavailable = false,
     this.openOrdersUnavailable = false,
@@ -31,6 +32,10 @@ class PortfolioSummary {
     this.nextRefreshAllowedAt,
     this.tokenExpired = false,
     this.staleAccountSnapshotAt,
+    this.accountSnapshotAt,
+    this.environment,
+    this.reportedUnrealizedReturn,
+    this.isStale = false,
   });
 
   factory PortfolioSummary.empty({
@@ -82,6 +87,7 @@ class PortfolioSummary {
               _readNullableDouble(json['stock_evaluation_amount']) != null,
       unrealizedPlKnown:
           _readNullableDouble(json['total_unrealized_pl']) != null,
+      costBasisKnown: _readNullableDouble(json['total_cost_basis']) != null,
       totalUnrealizedPlpc: _readDouble(json['total_unrealized_plpc']),
       cash: _readDouble(json['cash']),
       positions: rawPositions
@@ -114,6 +120,7 @@ class PortfolioSummary {
       nextRefreshAllowedAt:
           _readNullableString(json['next_refresh_allowed_at']),
       tokenExpired: _readBool(json['token_expired'], false),
+      environment: _readNullableString(json['environment']),
     );
   }
 
@@ -138,6 +145,14 @@ class PortfolioSummary {
             unrealizedPl: position.unrealizedPl ?? 0,
             unrealizedPlKnown: position.unrealizedPl != null,
             unrealizedPlpc: position.unrealizedPlPct ?? 0,
+            reportedUnrealizedReturn: position.unrealizedPlPct == null
+                ? null
+                : position.unrealizedPlPct! / 100,
+            unrealizedReturnKnown: position.unrealizedPlPct != null,
+            quantityKnown: position.quantity != null,
+            avgEntryPriceKnown: position.avgPrice != null,
+            costBasisKnown: position.costBasis != null,
+            marketValueKnown: position.marketValue != null,
           ),
         )
         .toList();
@@ -178,8 +193,8 @@ class PortfolioSummary {
           (total, position) => total + position.unrealizedPl,
         );
     final totalUnrealizedPlpc = account.unrealizedPlPct ??
-        (totalCostBasis == 0 ? 0 : totalUnrealizedPl / totalCostBasis * 100);
-    final isKis = snapshot.provider.trim().toLowerCase() == 'kis';
+        (totalCostBasis == 0 ? 0.0 : totalUnrealizedPl / totalCostBasis * 100);
+    final available = snapshot.connected && !snapshot.isUnavailable;
 
     return PortfolioSummary(
       currency: account.currency,
@@ -193,8 +208,7 @@ class PortfolioSummary {
       positions: positions,
       pendingOrders: pendingOrders,
       totalAssetValue: account.portfolioValue ?? account.equity,
-      stockEvaluationAmount:
-          account.stockEvaluationAmount ?? (isKis ? totalMarketValue : null),
+      stockEvaluationAmount: account.stockEvaluationAmount,
       cashBalance: account.cash,
       withdrawableCash: account.withdrawableCash,
       orderableCash: account.buyingPower,
@@ -202,13 +216,23 @@ class PortfolioSummary {
       d2Cash: account.d2Cash,
       cashKnown: account.cash != null,
       marketValueKnown: account.stockEvaluationAmount != null ||
-          snapshot.positions.every((position) => position.marketValue != null),
+          (snapshot.positionsAvailable &&
+              positions.every((p) => p.marketValueKnown)),
       unrealizedPlKnown: account.unrealizedPl != null ||
-          snapshot.positions.every((position) => position.unrealizedPl != null),
-      balanceUnavailable: !snapshot.connected,
-      positionsUnavailable: !snapshot.connected,
-      openOrdersUnavailable: !snapshot.connected,
+          (snapshot.positionsAvailable &&
+              positions.every((p) => p.unrealizedPlKnown)),
+      costBasisKnown: snapshot.positionsAvailable &&
+          positions.every((p) => p.costBasisKnown),
+      balanceUnavailable: !available,
+      positionsUnavailable: !available || !snapshot.positionsAvailable,
+      openOrdersUnavailable: !available || !snapshot.openOrdersAvailable,
       staleAccountSnapshotAt: snapshot.isStale ? snapshot.fetchedAt : null,
+      accountSnapshotAt: available ? snapshot.fetchedAt : null,
+      environment: snapshot.environment,
+      reportedUnrealizedReturn: account.unrealizedPlPct == null
+          ? null
+          : account.unrealizedPlPct! / 100,
+      isStale: snapshot.isStale,
     );
   }
 
@@ -221,6 +245,10 @@ class PortfolioSummary {
   final double totalUnrealizedPlpc;
   final double cash;
   final DateTime? staleAccountSnapshotAt;
+  final DateTime? accountSnapshotAt;
+  final String? environment;
+  final double? reportedUnrealizedReturn;
+  final bool isStale;
   final List<PositionSummary> positions;
   final List<PendingOrderSummary> pendingOrders;
   final double? totalAssetValue;
@@ -235,6 +263,7 @@ class PortfolioSummary {
   final bool cashKnown;
   final bool marketValueKnown;
   final bool unrealizedPlKnown;
+  final bool costBasisKnown;
   final bool balanceUnavailable;
   final bool positionsUnavailable;
   final bool openOrdersUnavailable;
@@ -244,6 +273,12 @@ class PortfolioSummary {
 
   bool get hasUnavailableKisData =>
       balanceUnavailable || positionsUnavailable || openOrdersUnavailable;
+
+  double? get knownUnrealizedReturn =>
+      reportedUnrealizedReturn ??
+      (unrealizedPlKnown && costBasisKnown && totalCostBasis > 0
+          ? totalUnrealizedPl / totalCostBasis
+          : null);
 }
 
 class PositionSummary {
@@ -261,6 +296,12 @@ class PositionSummary {
     required this.unrealizedPl,
     required this.unrealizedPlpc,
     this.unrealizedPlKnown = true,
+    this.unrealizedReturnKnown = true,
+    this.quantityKnown = true,
+    this.avgEntryPriceKnown = true,
+    this.costBasisKnown = true,
+    this.marketValueKnown = true,
+    this.reportedUnrealizedReturn,
   });
 
   factory PositionSummary.fromJson(Map<String, dynamic> json) {
@@ -279,6 +320,12 @@ class PositionSummary {
       unrealizedPl: _readDouble(json['unrealized_pl']),
       unrealizedPlKnown: _readNullableDouble(json['unrealized_pl']) != null,
       unrealizedPlpc: _readDouble(json['unrealized_plpc']),
+      unrealizedReturnKnown:
+          _readNullableDouble(json['unrealized_plpc']) != null,
+      quantityKnown: _readNullableDouble(json['qty']) != null,
+      avgEntryPriceKnown: _readNullableDouble(json['avg_entry_price']) != null,
+      costBasisKnown: _readNullableDouble(json['cost_basis']) != null,
+      marketValueKnown: _readNullableDouble(json['market_value']) != null,
     );
   }
 
@@ -295,6 +342,12 @@ class PositionSummary {
   final double unrealizedPl;
   final double unrealizedPlpc;
   final bool unrealizedPlKnown;
+  final bool unrealizedReturnKnown;
+  final bool quantityKnown;
+  final bool avgEntryPriceKnown;
+  final bool costBasisKnown;
+  final bool marketValueKnown;
+  final double? reportedUnrealizedReturn;
 }
 
 class PendingOrderSummary {

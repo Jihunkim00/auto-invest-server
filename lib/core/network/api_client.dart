@@ -390,6 +390,13 @@ class ApiClient {
     return _getJsonNoCache('/users/me/trading/settings');
   }
 
+  Future<Map<String, dynamic>> fetchUserTradingRiskStatus({
+    required String provider,
+    required String market,
+  }) =>
+      _getJsonNoCache(
+          '/users/me/trading/risk-status?provider=$provider&market=$market');
+
   Future<Map<String, dynamic>> updateUserTradingSettings({
     String? tradingMode,
     int? maxDailyTrades,
@@ -539,25 +546,63 @@ class ApiClient {
       },
     );
 
-    try {
-      final r = await _client.get(uri, headers: const {
-        'Cache-Control': 'no-cache',
-        'Pragma': 'no-cache',
-      });
-      if (r.statusCode == 404 || r.statusCode == 204) {
-        return PortfolioSummary.empty();
+    Future<Map<String, dynamic>?> loadAccount() async {
+      try {
+        return await _getJsonNoCache('/account')
+            .timeout(const Duration(seconds: 10));
+      } on Exception {
+        return null;
       }
-      if (r.statusCode >= 400) {
+    }
+
+    try {
+      final [portfolioResponse, accountResponse] = await Future.wait<Object?>([
+        _client.get(uri, headers: const {
+          'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache',
+        }),
+        loadAccount(),
+      ]);
+      final r = portfolioResponse as http.Response;
+      final account = accountResponse as Map<String, dynamic>?;
+      final portfolioUnavailable = r.statusCode == 404 || r.statusCode == 204;
+      if (r.statusCode >= 400 && !portfolioUnavailable) {
         throw _apiRequestExceptionFromResponse(r);
       }
 
-      final decoded = _decodeJsonMapResponse(
-        r,
-        invalidMessage: 'Invalid portfolio summary response.',
-      );
-      return PortfolioSummary.fromJson(decoded);
+      final portfolio = portfolioUnavailable
+          ? const <String, dynamic>{}
+          : _decodeJsonMapResponse(r,
+              invalidMessage: 'Invalid portfolio summary response.');
+      final cash =
+          account?['cash'] ?? portfolio['cash'] ?? portfolio['cash_balance'];
+      final equity = account?['portfolio_value'] ??
+          account?['equity'] ??
+          portfolio['total_asset_value'];
+      final buyingPower =
+          account?['buying_power'] ?? portfolio['orderable_cash'];
+      return PortfolioSummary.fromJson({
+        ...portfolio,
+        'environment': 'paper',
+        'cash': cash,
+        'total_asset_value': equity,
+        'orderable_cash': buyingPower,
+        'balance_unavailable':
+            cash == null && equity == null && buyingPower == null,
+        'positions_unavailable': portfolioUnavailable ||
+            portfolio['positions'] is! List ||
+            portfolio['positions_unavailable'] == true,
+        'open_orders_unavailable': portfolioUnavailable ||
+            portfolio['pending_orders'] is! List ||
+            portfolio['open_orders_unavailable'] == true,
+      });
     } on http.ClientException {
-      return PortfolioSummary.empty();
+      return PortfolioSummary.empty(
+        cashKnown: false,
+        balanceUnavailable: true,
+        positionsUnavailable: true,
+        openOrdersUnavailable: true,
+      );
     }
   }
 
@@ -590,8 +635,12 @@ class ApiClient {
     }
 
     final balance = knownPayload(balanceResult);
-    final positionsPayload = knownPayload(positionsResult);
-    final ordersPayload = knownPayload(ordersResult);
+    final positionsResponse = knownPayload(positionsResult);
+    final ordersResponse = knownPayload(ordersResult);
+    final positionsPayload =
+        positionsResponse?['positions'] is List ? positionsResponse : null;
+    final ordersPayload =
+        ordersResponse?['orders'] is List ? ordersResponse : null;
 
     final rawPositions =
         positionsPayload?['positions'] as List<dynamic>? ?? const [];
@@ -636,13 +685,16 @@ class ApiClient {
       positionsResult.error,
       ordersResult.error,
     ]);
-    final staleDates = [balance, positionsPayload, ordersPayload]
-        .where((payload) => payload?['data_status'] == 'stale')
+    final stalePayloads = [balance, positionsPayload, ordersPayload]
+        .where((payload) => payload?['data_status'] == 'stale');
+    final staleDates = stalePayloads
         .map((payload) => DateTime.tryParse(
             _readNullableString(payload?['last_success_at']) ?? ''))
         .whereType<DateTime>()
         .toList()
       ..sort();
+    final accountSnapshotAt = DateTime.tryParse(
+        _readNullableString(balance?['last_success_at']) ?? '');
 
     return PortfolioSummary(
       currency: 'KRW',
@@ -668,9 +720,14 @@ class ApiClient {
       d1Cash: _readNullableDouble(balance?['d1_cash']),
       d2Cash: _readNullableDouble(balance?['d2_cash']),
       cashKnown: cashBalance != null,
+      costBasisKnown:
+          _readNullableDouble(balance?['purchase_amount']) != null ||
+              (positionsPayload != null &&
+                  positions.every((p) => p.costBasisKnown)),
       marketValueKnown: stockEvaluationAmount != null ||
           _readNullableDouble(balance?['total_market_value']) != null ||
-          positionsPayload != null,
+          (positionsPayload != null &&
+              positions.every((p) => p.marketValueKnown)),
       unrealizedPlKnown:
           _readNullableDouble(balance?['unrealized_pl']) != null ||
               (positionsPayload != null &&
@@ -682,6 +739,11 @@ class ApiClient {
       nextRefreshAllowedAt: authDetails.nextRefreshAllowedAt,
       tokenExpired: authDetails.tokenExpired,
       staleAccountSnapshotAt: staleDates.isEmpty ? null : staleDates.first,
+      isStale: stalePayloads.isNotEmpty,
+      accountSnapshotAt: accountSnapshotAt,
+      environment: _readNullableString(balanceResult.payload?['environment'] ??
+          positionsResult.payload?['environment'] ??
+          ordersResult.payload?['environment']),
     );
   }
 
@@ -880,6 +942,9 @@ class ApiClient {
         userScoped ? '/users/me/automation-profiles' : '/strategy-profiles';
     return _getJsonNoCache('$prefix/$profileId/gpt-shadow');
   }
+
+  Future<Map<String, dynamic>> fetchKisExitObservationDiagnostics() =>
+      _getJsonNoCache('/kis/exit-observation/diagnostics');
 
   Future<Map<String, dynamic>> fetchUserAutomationProfileWatchlistDiagnostics(
       int profileId) {
@@ -2559,21 +2624,26 @@ class ApiClient {
   }
 
   static PositionSummary _normalizeKrPositionSummary(PositionSummary position) {
-    final costBasis = position.costBasis > 0
+    final canDeriveCost = position.quantityKnown && position.avgEntryPriceKnown;
+    final canDeriveValue =
+        position.quantityKnown && position.currentPrice != null;
+    final costBasis = position.costBasisKnown
         ? position.costBasis
         : position.qty > 0 && position.avgEntryPrice > 0
             ? position.qty * position.avgEntryPrice
             : 0.0;
-    final marketValue = position.marketValue > 0
+    final marketValue = position.marketValueKnown
         ? position.marketValue
         : position.qty > 0 &&
                 position.currentPrice != null &&
                 position.currentPrice! > 0
             ? position.qty * position.currentPrice!
             : 0.0;
-    final unrealizedPl = position.unrealizedPl != 0
+    final canDerivePl = (position.costBasisKnown || canDeriveCost) &&
+        (position.marketValueKnown || canDeriveValue);
+    final unrealizedPl = position.unrealizedPlKnown
         ? position.unrealizedPl
-        : costBasis > 0 && marketValue > 0
+        : canDerivePl
             ? marketValue - costBasis
             : 0.0;
     final unrealizedPlpc = costBasis > 0 ? unrealizedPl / costBasis : 0.0;
@@ -2581,6 +2651,8 @@ class ApiClient {
     return PositionSummary(
       symbol: position.symbol,
       name: position.name,
+      broker: position.broker,
+      market: position.market,
       side: position.side,
       qty: position.qty,
       avgEntryPrice: position.avgEntryPrice,
@@ -2589,6 +2661,13 @@ class ApiClient {
       marketValue: marketValue,
       unrealizedPl: unrealizedPl,
       unrealizedPlpc: unrealizedPlpc,
+      quantityKnown: position.quantityKnown,
+      avgEntryPriceKnown: position.avgEntryPriceKnown,
+      costBasisKnown: position.costBasisKnown || canDeriveCost,
+      marketValueKnown: position.marketValueKnown || canDeriveValue,
+      unrealizedPlKnown: position.unrealizedPlKnown || canDerivePl,
+      unrealizedReturnKnown:
+          costBasis > 0 && (position.unrealizedPlKnown || canDerivePl),
     );
   }
 

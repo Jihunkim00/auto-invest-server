@@ -13,12 +13,14 @@ class UserHomeScreen extends StatefulWidget {
     required this.user,
     this.onOpenSettings,
     this.onOpenAutomationProfile,
+    this.onOpenAssets,
   });
 
   final DashboardController controller;
   final AuthUser user;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenAutomationProfile;
+  final VoidCallback? onOpenAssets;
 
   @override
   State<UserHomeScreen> createState() => _UserHomeScreenState();
@@ -75,7 +77,7 @@ class _UserHomeScreenState extends State<UserHomeScreen> {
   }
 
   Future<void> _changeTradingMode(String mode) async {
-    if (mode == _mode) return;
+    if (mode == _visibleMode) return;
     final version = _contextVersion;
     final controller = widget.controller;
     if (mounted) setState(() => _modeLoading = true);
@@ -114,12 +116,23 @@ class _UserHomeScreenState extends State<UserHomeScreen> {
     return HomeScreen(
       key: const ValueKey('user-home-screen'),
       controller: widget.controller,
+      accountName: widget.user.username,
       onOpenSettings: widget.onOpenSettings,
       onOpenAutomationProfile: widget.onOpenAutomationProfile,
+      onOpenAssets: widget.onOpenAssets,
       readOnlyUser: true,
-      userTradingMode: _mode,
+      userTradingMode: _visibleMode,
       userTradingModeLoading: _modeLoading,
       onUserModeChanged: _changeTradingMode,
     );
+  }
+
+  String get _visibleMode {
+    final settings = widget.controller.userTradingSettings;
+    return switch (settings['trading_mode']) {
+      'paper' => 'paper',
+      'live' => 'live',
+      _ => _mode,
+    };
   }
 }

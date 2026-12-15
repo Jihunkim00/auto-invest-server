@@ -84,6 +84,8 @@ void main() {
       const Offset(0, -500),
     );
     expect(card, findsOneWidget);
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
     await tester.tap(card);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
@@ -138,9 +140,11 @@ void main() {
     await tester.scrollUntilVisible(
       configure,
       500,
-      scrollable: find.byWidgetPredicate(
-        (widget) => widget is Scrollable,
-      ).first,
+      scrollable: find
+          .byWidgetPredicate(
+            (widget) => widget is Scrollable,
+          )
+          .first,
     );
     await tester.tap(configure);
 
@@ -158,11 +162,10 @@ void main() {
     await tester.pumpWidget(_app(HomeScreen(controller: controller)));
 
     expect(find.text('한국투자증권 연결됨'), findsOneWidget);
-    expect(find.text('₩1,734,567'), findsOneWidget);
+    expect(find.text('₩1,734,567'), findsNothing);
     expect(find.text('총자산'), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
-    await tester.pump();
-    expect(find.textContaining('삼성전자 장기 투자 포지션'), findsOneWidget);
+    expect(find.text('+₩34,567'), findsOneWidget);
+    expect(find.textContaining('삼성전자 장기 투자 포지션'), findsNothing);
     expect(tester.takeException(), isNull);
 
     controller.dispose();
@@ -181,18 +184,12 @@ void main() {
         find.descendant(of: card, matching: find.text('총자산')), findsOneWidget);
     expect(find.descendant(of: card, matching: find.text('₩306,130')),
         findsOneWidget);
-    expect(find.descendant(of: card, matching: find.text('보유주식 평가액')),
+    expect(
+        find.descendant(of: card, matching: find.text('₩0')), findsOneWidget);
+    expect(find.descendant(of: card, matching: find.text('보유 종목 수')),
         findsOneWidget);
-    expect(
-        find.descendant(of: card, matching: find.text('₩0')), findsNWidgets(2));
-    expect(
-        find.descendant(of: card, matching: find.text('예수금')), findsOneWidget);
     expect(find.descendant(of: card, matching: find.text('₩103,455')),
-        findsOneWidget);
-    expect(
-        find.descendant(of: card, matching: find.text('주문가능')), findsOneWidget);
-    expect(find.descendant(of: card, matching: find.text('종목 선택 후 계산')),
-        findsOneWidget);
+        findsNothing);
     expect(
         find.descendant(of: card, matching: find.text('평가손익')), findsOneWidget);
     expect(find.descendant(of: card, matching: find.text('₩203,454')),
@@ -213,14 +210,10 @@ void main() {
     expect(controller.strings.isKorean, isFalse);
 
     await tester.pumpWidget(_app(HomeScreen(controller: controller)));
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
-    await tester.pump();
-
-    expect(find.text('Value'), findsOneWidget);
-    expect(find.text('\$1700.00'), findsOneWidget);
-    expect(find.text('Cash'), findsOneWidget);
-    expect(find.text('\$500.00'), findsOneWidget);
-    expect(find.text('P/L'), findsOneWidget);
+    expect(find.text('Total assets'), findsOneWidget);
+    expect(find.text(r'$1,700.00'), findsNothing);
+    expect(find.text('Cash balance'), findsNothing);
+    expect(find.text('Unrealized P/L'), findsOneWidget);
     expect(find.text(r'+$200.00'), findsOneWidget);
 
     controller.dispose();

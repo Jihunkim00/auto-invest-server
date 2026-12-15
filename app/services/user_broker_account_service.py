@@ -807,10 +807,10 @@ def _normalize_kis_snapshot(
 
     cost_basis = _first_number(summary, ('pchs_amt_smtl_amt', 'pchs_amt'))
     if cost_basis is None:
-        cost_basis = sum(item['cost_basis'] or 0 for item in positions)
+        cost_basis = _snapshot_total(positions, 'cost_basis')
     unrealized_pl = _first_number(summary, ('evlu_pfls_smtl_amt', 'evlu_pfls_amt'))
     if unrealized_pl is None:
-        unrealized_pl = sum(item['unrealized_pl'] or 0 for item in positions)
+        unrealized_pl = _snapshot_total(positions, 'unrealized_pl')
     total_asset_value = _first_number(summary, ('tot_evlu_amt', 'nass_amt', 'tot_asst_amt'))
     stock_value = _first_number(summary, ('scts_evlu_amt',))
     cash = _first_number(summary, ('dnca_tot_amt', 'cash'))
@@ -1084,6 +1084,15 @@ def _number(value: Any) -> float | None:
         return None
 
 
+def _snapshot_total(positions: list[dict], key: str) -> float | None:
+    values = [position[key] for position in positions]
+    if current_request_source() in {'user_dashboard', 'login_account_refresh'} and any(
+        value is None or not math.isfinite(value) for value in values
+    ):
+        return None
+    return sum(value or 0 for value in values)
+
+
 def _percentage(value: float | None, cost_basis: float | None) -> float | None:
     if value is None or cost_basis is None or cost_basis == 0:
         return None
@@ -1173,8 +1182,8 @@ def _normalize_alpaca_snapshot(
     positions = [item for item in positions if item is not None]
     orders = [_normalize_alpaca_order(row) for row in _as_list(orders_raw)]
     orders = [item for item in orders if item is not None]
-    cost_basis = sum(item['cost_basis'] or 0 for item in positions)
-    unrealized_pl = sum(item['unrealized_pl'] or 0 for item in positions)
+    cost_basis = _snapshot_total(positions, 'cost_basis')
+    unrealized_pl = _snapshot_total(positions, 'unrealized_pl')
     return {
         'account': {
             'currency': _first_text(account_item, ('currency',)) or 'USD',

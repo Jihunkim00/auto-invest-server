@@ -3,13 +3,16 @@ import 'package:flutter/material.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/section_card.dart';
+import '../../core/widgets/responsive_layout.dart';
+import '../../core/utils/timestamp_formatter.dart';
+import '../../core/widgets/confirm_action_dialog.dart';
+import '../assets/asset_metrics.dart';
 import '../../models/portfolio_summary.dart';
 import '../../models/user_broker_account_snapshot.dart';
 import '../dashboard/dashboard_controller.dart';
 import '../dashboard/widgets/broker_context_controls.dart';
 import '../dashboard/widgets/home_latest_ai_decision_card.dart';
 import 'widgets/market_regime_gauge_card.dart';
-import 'widgets/trade_history_card.dart';
 
 /// User-facing Home surface. Advanced diagnostics and raw runtime controls stay
 /// behind Admin; this screen only reports the effective operation state.
@@ -21,6 +24,8 @@ class HomeScreen extends StatelessWidget {
     this.onOpenSettings,
     this.onOpenAutomationProfile,
     this.nowKst,
+    this.accountName,
+    this.onOpenAssets,
     this.readOnlyUser = false,
     this.userTradingMode = 'paper',
     this.userTradingModeLoading = false,
@@ -32,6 +37,8 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenAutomationProfile;
   final DateTime Function()? nowKst;
+  final String? accountName;
+  final VoidCallback? onOpenAssets;
   final bool readOnlyUser;
   final String userTradingMode;
   final bool userTradingModeLoading;
@@ -65,102 +72,161 @@ class HomeScreen extends StatelessWidget {
         final userError = readOnlyUser
             ? controller.userBrokerAccountErrorFor(controller.selectedProvider)
             : null;
+        final portfolio = readOnlyUser
+            ? userSummary
+            : controller.portfolioLoaded
+                ? controller.selectedPortfolioSummary
+                : null;
+        final environment = userSnapshot?.environment ??
+            portfolio?.environment ??
+            (!readOnlyUser && !controller.isKisSelected ? 'paper' : null);
         return SafeArea(
-          child: RefreshIndicator(
-            onRefresh: () async {
-              await Future.wait([
-                controller.loadTradeFills(force: true),
-                if (readOnlyUser) ...[
-                  controller.refreshUserBrokerAccounts(),
-                  controller.loadUserHomeRecentActivity(),
-                  if (controller.isKisSelected)
-                    controller.loadMarketRegime(silent: true),
-                ] else
-                  controller.load(),
-              ]);
-            },
-            child: ListView(
-              key: const ValueKey('home-simple-scroll-view'),
-              padding: const EdgeInsets.all(AppTheme.pagePadding),
-              children: [
-                _HomeHeader(
-                  controller: controller,
-                  onOpenAdmin: onOpenAdmin,
-                  onOpenSettings: onOpenSettings,
-                ),
-                const SizedBox(height: 16),
-                _AccountConnectionCard(
-                  controller: controller,
-                  readOnlyUser: readOnlyUser,
-                  userSnapshot: userSnapshot,
-                  userLoading: userLoading,
-                  userError: userError,
-                  userState: userState,
-                  userBrokerConfigured: userBrokerConfigured,
-                  onOpenSettings: readOnlyUser ? onOpenSettings : null,
-                ),
-                const SizedBox(height: 12),
-                _OperationModeCard(
-                  controller: controller,
-                  userMode: readOnlyUser ? userTradingMode : null,
-                  userLoading: readOnlyUser ? userTradingModeLoading : false,
-                  onUserModeChanged: readOnlyUser ? onUserModeChanged : null,
-                ),
-                const SizedBox(height: 12),
-                _AutomationProfileCard(
-                  controller: controller,
-                  onOpen: onOpenAutomationProfile,
-                ),
-                const SizedBox(height: 12),
-                _PortfolioCard(
-                  controller: controller,
-                  summaryOverride: userSummary,
-                  readOnlyUser: readOnlyUser,
-                  providerOverride: userSnapshot == null
-                      ? null
-                      : userSnapshot.provider.trim().toLowerCase() == 'kis'
-                          ? SelectedProvider.kis
-                          : SelectedProvider.alpaca,
-                  loadingOverride: userLoading,
-                  userError: userError,
-                ),
-                const SizedBox(height: 12),
-                _PositionsCard(
-                  key: ValueKey('positions-${controller.tradeFillContextKey}'),
-                  controller: controller,
-                  summaryOverride: userSummary,
-                  readOnlyUser: readOnlyUser,
-                  loadingOverride: userLoading,
-                  userError: userError,
-                ),
-                const SizedBox(height: 12),
-                TradeHistoryCard(
-                  key: ValueKey('history-${controller.tradeFillContextKey}'),
-                  controller: controller,
-                ),
-                if (controller.isKisSelected) ...[
-                  const SizedBox(height: 12),
-                  MarketRegimeGaugeCard(
-                    regime: controller.marketRegime,
-                    loading: controller.marketRegimeLoading,
-                    error: controller.marketRegimeError,
-                  ),
-                ],
-                const SizedBox(height: 12),
-                _DecisionCard(
+          child: LayoutBuilder(builder: (context, constraints) {
+            final size = ResponsiveViewport.of(context, constraints);
+            final desktop = size.isDesktop;
+            final gap = desktop ? AppTheme.desktopGap : 12.0;
+            final safetyAction = !readOnlyUser &&
+                    onOpenAdmin != null &&
+                    controller.schedulerStatusLoaded
+                ? _HomeSafetyAction(controller: controller, desktop: desktop)
+                : null;
+            final decisions = HomeLatestAiDecisionCard(
+              controller: controller,
+              nowKst: nowKst,
+              userScoped: readOnlyUser,
+              compact: true,
+              desktop: desktop,
+            );
+            final mode = _OperationModeCard(
+              controller: controller,
+              userMode: readOnlyUser ? userTradingMode : null,
+              userLoading: readOnlyUser ? userTradingModeLoading : false,
+              onUserModeChanged: readOnlyUser ? onUserModeChanged : null,
+            );
+            final market = controller.isKisSelected
+                ? ExpansionTile(
+                    key: const ValueKey('home-market-regime-details'),
+                    tilePadding: desktop ? EdgeInsets.zero : null,
+                    title: Text(controller.strings.isKorean
+                        ? '시장 상황'
+                        : 'Market conditions'),
+                    children: [
+                      MarketRegimeGaugeCard(
+                        regime: controller.marketRegime,
+                        loading: controller.marketRegimeLoading,
+                        error: controller.marketRegimeError,
+                      ),
+                    ],
+                  )
+                : null;
+            final operations = SectionCard(
+              key: const ValueKey('home-automation-panel'),
+              padding:
+                  EdgeInsets.all(desktop ? AppTheme.desktopCardPadding : 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _AutomationStatus(
+                      controller: controller, userScoped: readOnlyUser),
+                  _AccountConnectionCard(
                     controller: controller,
-                    nowKst: nowKst,
-                    userScoped: readOnlyUser),
-                if (controller.error != null) ...[
-                  const SizedBox(height: 12),
-                  _InlineNotice(
-                    message: controller.error!,
-                    color: AppTheme.warning,
+                    readOnlyUser: readOnlyUser,
+                    userSnapshot: userSnapshot,
+                    userLoading: userLoading,
+                    userError: userError,
+                    userState: userState,
+                    userBrokerConfigured: userBrokerConfigured,
+                    onOpenSettings: readOnlyUser ? onOpenSettings : null,
                   ),
+                  if (desktop && market != null) ...[
+                    const Divider(height: 12),
+                    market,
+                  ],
+                  if (!desktop) ...[
+                    mode,
+                    if (safetyAction != null) safetyAction
+                  ],
                 ],
-              ],
-            ),
-          ),
+              ),
+            );
+            final profile = _AutomationProfileCard(
+              controller: controller,
+              onOpen: onOpenAutomationProfile,
+              userScoped: readOnlyUser,
+              desktop: desktop,
+              modeControl: desktop ? mode : null,
+            );
+            return RefreshIndicator(
+              onRefresh: () => readOnlyUser
+                  ? Future.wait([
+                      controller.refreshSelectedAccount(),
+                      controller.loadUserHomeRecentActivity(),
+                      if (controller.isKisSelected)
+                        controller.loadMarketRegime(silent: true),
+                    ])
+                  : controller.load(),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxWidth: desktop ? size.dashboardMaxWidth : 1040),
+                  child: ListView(
+                    key: const ValueKey('home-simple-scroll-view'),
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.all(
+                        desktop ? AppTheme.desktopInset : AppTheme.pagePadding),
+                    children: [
+                      _HomeHeader(
+                        controller: controller,
+                        accountName: accountName,
+                        environment: environment,
+                        onOpenAdmin: desktop ? null : onOpenAdmin,
+                        onOpenSettings: desktop ? null : onOpenSettings,
+                        safetyAction: desktop ? safetyAction : null,
+                        desktop: desktop,
+                        onOpenAssets: desktop ? onOpenAssets : null,
+                      ),
+                      SizedBox(height: gap),
+                      _CompactAssets(
+                          controller: controller,
+                          summary: portfolio,
+                          desktop: desktop,
+                          onOpen: desktop ? null : onOpenAssets),
+                      SizedBox(height: gap),
+                      if (desktop)
+                        ResponsiveColumns(
+                          key: const ValueKey('home-operations-and-profile'),
+                          columns: 2,
+                          spacing: AppTheme.desktopGap,
+                          children: [operations, profile],
+                        )
+                      else ...[
+                        operations,
+                        const SizedBox(height: 12),
+                        profile,
+                        const SizedBox(height: 12),
+                        decisions,
+                      ],
+                      if (desktop) ...[
+                        SizedBox(height: gap),
+                        decisions,
+                      ] else if (market != null) ...[
+                        SizedBox(height: gap),
+                        Material(
+                            type: MaterialType.transparency, child: market),
+                      ],
+                      if (!readOnlyUser && controller.error != null) ...[
+                        const SizedBox(height: 12),
+                        _InlineNotice(
+                            message: controller.error!,
+                            color: AppTheme.warning),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
         );
       },
     );
@@ -168,74 +234,315 @@ class HomeScreen extends StatelessWidget {
 }
 
 class _HomeHeader extends StatelessWidget {
-  const _HomeHeader({
-    required this.controller,
-    required this.onOpenAdmin,
-    required this.onOpenSettings,
-  });
+  const _HomeHeader(
+      {required this.controller,
+      this.accountName,
+      this.environment,
+      this.onOpenAdmin,
+      this.onOpenSettings,
+      this.safetyAction,
+      required this.desktop,
+      this.onOpenAssets});
 
   final DashboardController controller;
+  final String? accountName;
+  final String? environment;
   final VoidCallback? onOpenAdmin;
   final VoidCallback? onOpenSettings;
+  final Widget? safetyAction;
+  final bool desktop;
+  final VoidCallback? onOpenAssets;
 
   @override
   Widget build(BuildContext context) {
     final strings = controller.strings;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final controls = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            GlobalBrokerSelector(controller: controller),
-            if (onOpenSettings != null) ...[
-              const SizedBox(width: 8),
-              IconButton(
-                key: const ValueKey('home-open-settings'),
-                tooltip: '\uC124\uC815',
-                onPressed: onOpenSettings,
-                icon: const Icon(Icons.settings_outlined),
-              ),
-            ],
-            if (onOpenAdmin != null) ...[
-              const SizedBox(width: 8),
-              IconButton(
-                key: const ValueKey('home-open-admin'),
-                tooltip: strings.adminTooltip,
-                onPressed: onOpenAdmin,
-                icon: const Icon(Icons.admin_panel_settings_outlined),
-              ),
-            ],
-          ],
-        );
-        final title = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              strings.home,
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              controller.isKisSelected
-                  ? strings.homeKisSubtitle
-                  : strings.homeAlpacaSubtitle,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Colors.white70,
-                  ),
-            ),
-          ],
-        );
-        if (constraints.maxWidth < 650) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [title, const SizedBox(height: 10), controls],
-          );
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [Expanded(child: title), controls],
-        );
-      },
+    final hasContextBar = ResponsiveViewport.hasDesktopShell(context);
+    final mode = switch (environment?.trim().toLowerCase()) {
+      'live' => 'LIVE',
+      'paper' => 'PAPER',
+      _ => null,
+    };
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(
+            child: Text(strings.home,
+                style: Theme.of(context).textTheme.headlineMedium)),
+        if (desktop && onOpenAssets != null)
+          TextButton.icon(
+            key: const ValueKey('home-open-assets'),
+            onPressed: onOpenAssets,
+            icon: const Icon(Icons.arrow_outward, size: 17),
+            label: Text(strings.isKorean ? '자산 보기' : 'View assets'),
+          ),
+        if (safetyAction != null) ...[
+          const SizedBox(width: 8),
+          safetyAction!,
+        ],
+        if (onOpenSettings != null || onOpenAdmin != null)
+          IconButton(
+            key: ValueKey(onOpenSettings == null
+                ? 'home-open-admin'
+                : 'home-open-settings'),
+            tooltip: strings.settings,
+            onPressed: onOpenSettings ?? onOpenAdmin,
+            icon: const Icon(Icons.settings_outlined),
+          ),
+      ]),
+      if (!hasContextBar) ...[
+        if (accountName != null || mode != null)
+          Text(
+              [if (accountName != null) accountName!, if (mode != null) mode]
+                  .join(' · '),
+              key: const ValueKey('home-account-context')),
+        const SizedBox(height: 6),
+        GlobalBrokerSelector(controller: controller),
+      ],
+    ]);
+  }
+}
+
+class _CompactAssets extends StatelessWidget {
+  const _CompactAssets(
+      {required this.controller,
+      required this.summary,
+      required this.desktop,
+      this.onOpen});
+
+  final DashboardController controller;
+  final PortfolioSummary? summary;
+  final bool desktop;
+  final VoidCallback? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = controller.strings;
+    final ko = strings.isKorean;
+    final account = summary;
+    final unknown = ko ? '미확인' : 'Unknown';
+    final currency =
+        account?.currency ?? (controller.isKisSelected ? 'KRW' : 'USD');
+    final pnl = account != null &&
+            account.unrealizedPlKnown &&
+            (!account.balanceUnavailable || !account.positionsUnavailable)
+        ? account.totalUnrealizedPl
+        : null;
+    final heading = Row(children: [
+      Expanded(
+          child: Text(strings.assets,
+              style: Theme.of(context).textTheme.titleMedium)),
+      if (onOpen != null)
+        TextButton(
+          key: const ValueKey('home-open-assets'),
+          onPressed: onOpen,
+          child: Text(ko ? '자산 보기' : 'View assets'),
+        ),
+    ]);
+    final metrics = [
+      AssetMetric(
+          ko ? '총자산' : 'Total assets',
+          assetMoney(
+              currency,
+              account?.balanceUnavailable == false
+                  ? account?.totalAssetValue
+                  : null,
+              unknown),
+          prominent: desktop,
+          icon: desktop ? Icons.account_balance_wallet_outlined : null),
+      AssetMetric(ko ? '평가손익' : 'Unrealized P/L',
+          assetMoney(currency, pnl, unknown, signed: true),
+          profit: pnl,
+          prominent: desktop,
+          icon: desktop ? Icons.show_chart_outlined : null),
+      AssetMetric(
+          ko ? '보유 종목 수' : 'Held positions',
+          account != null && !account.positionsUnavailable
+              ? '${account.positionsCount}'
+              : unknown,
+          prominent: desktop,
+          icon: desktop ? Icons.layers_outlined : null),
+    ];
+    const key = ValueKey('home-portfolio-card');
+    if (desktop) {
+      return ResponsiveColumns(
+        key: key,
+        columns: MediaQuery.textScalerOf(context).scale(14) > 23 ? 1 : 3,
+        spacing: AppTheme.desktopGap,
+        children: [
+          for (final metric in metrics)
+            SectionCard(
+                padding: const EdgeInsets.all(AppTheme.desktopCardPadding),
+                child: metric),
+        ],
+      );
+    }
+    return SectionCard(
+      key: key,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        heading,
+        AssetMetrics(minColumnWidth: 106, children: metrics),
+      ]),
+    );
+  }
+}
+
+class _AutomationStatus extends StatelessWidget {
+  const _AutomationStatus({required this.controller, required this.userScoped});
+  final DashboardController controller;
+  final bool userScoped;
+
+  @override
+  Widget build(BuildContext context) {
+    final ko = controller.strings.isKorean;
+    final scheduler = controller.schedulerStatus;
+    final statusKnown = controller.schedulerStatusLoaded &&
+        controller.schedulerStatusError == null;
+    final isKis = controller.isKisSelected;
+    final market = isKis ? scheduler.kr : scheduler.us;
+    final settings = controller.userTradingSettings;
+    final accountEnabled = settings['auto_trading_enabled'] as bool?;
+    final configuredProvider = settings['auto_trading_provider'];
+    final userRisk = userScoped ? controller.userHomeRiskStatus : null;
+    final userUsage = userRisk?['daily_trade_count'];
+    final userLimit = userRisk?['max_daily_trades'];
+    final enabled = userScoped
+        ? null
+        : !statusKnown
+            ? null
+            : isKis && scheduler.canonicalSchedulerActive != null
+                ? scheduler.canonicalSchedulerActive
+                : scheduler.runtimeSchedulerEnabled &&
+                    market.enabledForScheduler;
+    final requested =
+        accountEnabled == null || !controller.userTradingSettingsLoaded
+            ? null
+            : accountEnabled &&
+                configuredProvider == controller.selectedProviderCode;
+    final accountBlocked = settings['enabled'] == false ||
+        (settings['trading_mode'] == 'live' &&
+            (settings['kill_switch'] == true ||
+                settings['live_trading_enabled'] == false ||
+                settings['auto_live_confirmed'] == false)) ||
+        (settings['trading_mode'] == 'paper' &&
+            settings['paper_trading_enabled'] == false);
+    final accountStatus = switch (requested) {
+      null => ko ? '계좌 자동매매 설정 미확인' : 'Account automation preference unknown',
+      false => ko
+          ? '선택 브로커의 계좌 자동매매 꺼짐'
+          : 'Account automation off for selected broker',
+      true when accountBlocked =>
+        ko ? '계좌 권한으로 자동매매 차단' : 'Account permissions block automation',
+      true => ko ? '계좌 자동매매 요청 켜짐' : 'Account automation requested',
+    };
+    final next = !userScoped && enabled == true
+        ? (isKis && scheduler.nextProfileRunAt != null
+            ? formatTimestampWithKst(scheduler.nextProfileRunAt)
+            : market.nextSlotTimeLocal != null
+                ? market.displayNextRun ?? market.nextSlotTimeLocal
+                : null)
+        : null;
+    final remaining = scheduler.dailyLiveOrderRemaining;
+    final limit = scheduler.dailyOrderLimit;
+    final warning = !userScoped && statusKnown && isKis
+        ? scheduler.warningMessage.trim()
+        : '';
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(ko ? '자동매매 상태' : 'Automated trading',
+          style: Theme.of(context).textTheme.titleLarge),
+      const SizedBox(height: 6),
+      Text(
+          userScoped
+              ? accountStatus
+              : switch (enabled) {
+                  true => ko ? '스케줄러 활성' : 'Scheduler active',
+                  false => ko ? '스케줄러 비활성' : 'Scheduler inactive',
+                  null => ko ? '스케줄러 상태 미확인' : 'Scheduler status unknown',
+                },
+          key: const ValueKey('home-automation-state')),
+      if (!userScoped &&
+          isKis &&
+          statusKnown &&
+          scheduler.canonicalSchedulerActive == true)
+        Text(
+            '${ko ? '프로필 실행 모드' : 'Profile execution mode'} · ${scheduler.currentOperationMode.toUpperCase()}'),
+      if (next != null) Text('${ko ? '다음 실행' : 'Next scheduled run'} · $next'),
+      if (userUsage is int && userLimit is int)
+        Text(
+            '${ko ? '오늘 계좌 체결 주문 한도' : 'Today’s account filled-order quota'} · $userUsage / $userLimit'),
+      if (!userScoped &&
+          isKis &&
+          statusKnown &&
+          remaining != null &&
+          limit != null)
+        Text(
+            '${ko ? '오늘 KIS 실주문 (매수·매도)' : 'Today’s KIS live orders (buys and sells)'} · ${scheduler.dailyOrderCount} / $limit'),
+      if (warning.isNotEmpty)
+        _InlineNotice(message: warning, color: AppTheme.warning),
+    ]);
+  }
+}
+
+class _HomeSafetyAction extends StatelessWidget {
+  const _HomeSafetyAction({required this.controller, required this.desktop});
+
+  final DashboardController controller;
+  final bool desktop;
+
+  @override
+  Widget build(BuildContext context) {
+    final canonical =
+        controller.schedulerStatus.canonicalSchedulerActive == true;
+    if (!canonical && controller.settings.killSwitch) {
+      return const SizedBox.shrink();
+    }
+    final ko = controller.strings.isKorean;
+    final label = canonical
+        ? (ko ? '프로필 자동매매 정지' : 'Stop profile automation')
+        : (ko ? '전역 킬 스위치 켜기' : 'Enable global kill switch');
+    final stop =
+        controller.killSwitchLoading || controller.automationModeLoading
+            ? null
+            : () async {
+                final confirmed = await showConfirmActionDialog(
+                  context,
+                  title: label,
+                  description: canonical
+                      ? (ko
+                          ? '프로필 자동매매 모드를 끕니다.'
+                          : 'Turn off the profile automation mode.')
+                      : (ko
+                          ? '전역 킬 스위치 적용 대상의 주문 경로를 차단합니다.'
+                          : 'Block order paths governed by the global kill switch.'),
+                );
+                if (!confirmed || !context.mounted) return;
+                final result = canonical
+                    ? await controller.turnOffAutomationMode()
+                    : await controller.toggleKillSwitch(true);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(result.message)),
+                  );
+                }
+              };
+    const key = ValueKey('home-emergency-stop');
+    const icon = Icon(Icons.stop_circle_outlined, color: AppTheme.danger);
+    if (desktop) {
+      return OutlinedButton.icon(
+        key: key,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppTheme.danger,
+          side: BorderSide(color: AppTheme.danger.withValues(alpha: .65)),
+          backgroundColor: AppTheme.danger.withValues(alpha: .07),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        ),
+        onPressed: stop,
+        icon: icon,
+        label: Text(label),
+      );
+    }
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton.icon(
+          key: key, onPressed: stop, icon: icon, label: Text(label)),
     );
   }
 }
@@ -300,7 +607,8 @@ class _AccountConnectionCard extends StatelessWidget {
         ? userSnapshot?.isStale == true
             ? userSnapshot?.fetchedAt
             : null
-        : controller.selectedPortfolioSummary.staleAccountSnapshotAt;
+        : controller.selectedPortfolioSummary.staleAccountSnapshotAt ??
+            (failed ? controller.portfolioLoadedAt : null);
     final color = notConfigured
         ? Colors.white54
         : failed || retrying || staleAt != null
@@ -308,16 +616,18 @@ class _AccountConnectionCard extends StatelessWidget {
             : loading
                 ? AppTheme.primaryAccent
                 : AppTheme.positive;
-    final label = staleAt != null && !failed
-        ? '이전 계좌 정보 · 마지막 성공 조회 ${staleAt.toLocal().toString().split('.').first}'
+    final label = staleAt != null
+        ? '${strings.isKorean ? '이전 계좌 정보 · 마지막 성공 조회' : 'Previous account data · Last successful refresh'} ${assetKst(staleAt, strings.unknownValue)}'
         : notConfigured
-            ? '계좌 미설정'
+            ? (strings.isKorean ? '계좌 미설정' : 'Account not configured')
             : failed
                 ? readOnlyUser
-                    ? '\uC5F0\uACB0 \uC624\uB958'
+                    ? (strings.isKorean ? '연결 오류' : 'Connection error')
                     : strings.connectionError
                 : retrying
-                    ? '\uC77C\uC2DC \uC624\uB958, \uB2E4\uC2DC \uC2DC\uB3C4 \uC911'
+                    ? (strings.isKorean
+                        ? '일시 오류, 다시 시도 중'
+                        : 'Temporary error, retrying')
                     : loading
                         ? readOnlyUser
                             ? '\uC5F0\uACB0 \uC0C1\uD0DC \uD655\uC778 \uC911\u2026'
@@ -325,7 +635,7 @@ class _AccountConnectionCard extends StatelessWidget {
                         : readOnlyUser
                             ? userState == UserBrokerAccountLoadState.loaded
                                 ? connected
-                                    ? '\uC5F0\uACB0\uB428'
+                                    ? (strings.isKorean ? '연결됨' : 'Connected')
                                     : '\uACC4\uC88C \uC815\uBCF4 \uB85C\uB4DC \uC644\uB8CC'
                                 : '\uC870\uD68C \uC0C1\uD0DC \uD655\uC778 \uC911\u2026'
                             : strings.connectionSuccess(broker);
@@ -337,138 +647,124 @@ class _AccountConnectionCard extends StatelessWidget {
                 ? Icons.sync
                 : Icons.check_circle_outline;
 
-    return SectionCard(
+    return Padding(
       key: const ValueKey('home-account-connection-status'),
-      padding: const EdgeInsets.all(14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color, size: 22),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  key: ValueKey('home-account-state-${userState.name}'),
-                  style: TextStyle(color: color, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  notConfigured
-                      ? '브로커 계좌가 연결되지 않았습니다. 계좌를 연결하면 자산을 조회할 수 있습니다.'
-                      : failed
-                          ? readOnlyUser
-                              ? '\uACC4\uC88C \uC815\uBCF4 \uC870\uD68C\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.'
-                              : strings.connectionError
-                          : retrying
-                              ? '\uC7A0\uC2DC \uD6C4 \uACC4\uC88C \uC815\uBCF4\uB97C \uD55C \uBC88 \uB354 \uC870\uD68C\uD569\uB2C8\uB2E4.'
-                              : readOnlyUser
-                                  ? '\uACC4\uC88C \uC815\uBCF4\uB294 \uC870\uD68C \uC804\uC6A9\uC73C\uB85C \uD45C\uC2DC\uB429\uB2C8\uB2E4.'
-                                  : strings.isKorean
-                                      ? '브로커 계좌·자산 데이터를 성공적으로 조회해야 연결됨으로 표시됩니다.'
-                                      : 'Connected means broker account and portfolio data was fetched successfully.',
-                  style: const TextStyle(color: Colors.white60, height: 1.35),
-                ),
-                if (!readOnlyUser &&
-                    !loading &&
-                    !failed &&
-                    staleAt == null &&
-                    controller.portfolioLoadedAt != null) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    strings
-                        .updatedAt(_timeLabel(controller.portfolioLoadedAt!)),
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
-                  ),
-                ],
-              ],
-            ),
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+        Icon(icon, color: color, size: 18),
+        const SizedBox(width: 8),
+        Expanded(
+            child: Text(
+          label,
+          key: ValueKey('home-account-state-${userState.name}'),
+          style: TextStyle(color: color, fontWeight: FontWeight.w700),
+        )),
+        if (notConfigured && onOpenSettings != null)
+          TextButton(
+            key: const ValueKey('home-account-connect'),
+            onPressed: onOpenSettings,
+            child: Text(strings.isKorean ? '계좌 연결' : 'Connect account'),
+          )
+        else if (failed && !readOnlyUser)
+          TextButton(
+            key: const ValueKey('home-account-connection-retry'),
+            onPressed: controller.portfolioLoading
+                ? null
+                : controller.refreshSelectedAccount,
+            child: Text(strings.retry),
           ),
-          if (notConfigured && onOpenSettings != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: OutlinedButton(
-                key: const ValueKey('home-account-connect'),
-                onPressed: onOpenSettings,
-                child: const Text('계좌 연결'),
-              ),
-            )
-          else if (failed && !readOnlyUser)
-            Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: OutlinedButton(
-                key: const ValueKey('home-account-connection-retry'),
-                onPressed: controller.loading ? null : controller.load,
-                child: Text(strings.retry),
-              ),
-            ),
-        ],
-      ),
+      ]),
     );
   }
 }
 
 class _AutomationProfileCard extends StatelessWidget {
-  const _AutomationProfileCard({required this.controller, this.onOpen});
+  const _AutomationProfileCard(
+      {required this.controller,
+      required this.userScoped,
+      required this.desktop,
+      this.onOpen,
+      this.modeControl});
 
   final DashboardController controller;
+  final bool userScoped;
+  final bool desktop;
   final VoidCallback? onOpen;
+  final Widget? modeControl;
 
   @override
   Widget build(BuildContext context) {
     final strings = controller.strings;
+    final scheduler = controller.schedulerStatus;
+    final profiles = userScoped
+        ? controller.userHomeAutomationProfiles
+        : controller.adminHomeAutomationProfiles;
+    final profile = profiles != null
+        ? profiles.activeProfile
+        : (!userScoped &&
+                controller.schedulerStatusLoaded &&
+                controller.schedulerStatusError == null
+            ? scheduler.activeProfile
+            : null);
+    final matchesBroker =
+        profile?.provider.toLowerCase() == controller.selectedProviderCode;
+    final model = matchesBroker
+        ? profile?.gptAnalysisRuntime['v1_model']?.toString()
+        : null;
+    final profileName = matchesBroker
+        ? profile?.name
+        : profiles == null &&
+                !userScoped &&
+                controller.schedulerStatusLoaded &&
+                scheduler.activeProfileProvider ==
+                    controller.selectedProviderCode
+            ? scheduler.activeProfileName
+            : null;
     return SectionCard(
       key: const ValueKey('home-automation-profile-card'),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final narrow = constraints.maxWidth < 520;
-          final content = Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Icon(Icons.tune_outlined, color: AppTheme.primaryAccent),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(strings.automationProfile,
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 4),
-                    Text(strings.automationProfileDescription,
-                        style: const TextStyle(
-                            color: Colors.white70, height: 1.35)),
-                  ],
-                ),
-              ),
-              if (!narrow && onOpen != null) ...[
-                const SizedBox(width: 12),
-                OutlinedButton(
-                  key: const ValueKey('home-open-automation-profile'),
-                  onPressed: onOpen,
-                  child: Text(strings.configure),
-                ),
-              ],
-            ],
-          );
-          if (!narrow) return content;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              content,
-              if (onOpen != null) ...[
-                const SizedBox(height: 12),
-                OutlinedButton(
-                  key: const ValueKey('home-open-automation-profile'),
-                  onPressed: onOpen,
-                  child: Text(strings.configure),
-                ),
-              ],
-            ],
-          );
-        },
-      ),
+      padding: EdgeInsets.all(desktop ? AppTheme.desktopCardPadding : 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          if (desktop) ...[
+            const Icon(Icons.tune_rounded,
+                size: 19, color: AppTheme.desktopAccent),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+              child: Text(strings.automationProfile,
+                  style: Theme.of(context).textTheme.titleMedium)),
+          if (onOpen != null)
+            TextButton(
+              key: const ValueKey('home-open-automation-profile'),
+              onPressed: onOpen,
+              child: Text(strings.configure),
+            ),
+        ]),
+        if (desktop) const SizedBox(height: 8),
+        Text(
+          profileName?.trim().isNotEmpty == true
+              ? profileName!
+              : (strings.isKorean
+                  ? '활성 프로필 미확인'
+                  : 'Active profile unavailable'),
+          style: desktop ? Theme.of(context).textTheme.titleMedium : null,
+        ),
+        if (profileName?.trim().isNotEmpty == true && controller.isKisSelected)
+          Padding(
+            padding: EdgeInsets.only(top: desktop ? 8 : 0),
+            child: Text(
+                [
+                  'Pattern A',
+                  'Pattern C V1',
+                  if (model != null && model.isNotEmpty) 'GPT V1 ($model)'
+                ].join(' · '),
+                style: desktop ? Theme.of(context).textTheme.bodySmall : null),
+          ),
+        if (modeControl case final control?) ...[
+          const SizedBox(height: 10),
+          control,
+        ],
+      ]),
     );
   }
 }
@@ -491,6 +787,11 @@ class _OperationModeCard extends StatelessWidget {
     final strings = controller.strings;
     final isUserMode = userMode != null;
     final mode = userMode ?? controller.settings.currentOperationMode;
+    final modeLabel = isUserMode
+        ? (strings.isKorean ? '거래 모드' : 'Trading mode')
+        : controller.schedulerStatus.canonicalSchedulerActive == true
+            ? (strings.isKorean ? '레거시 운영 모드' : 'Legacy operation mode')
+            : strings.operationMode;
     final color = isUserMode
         ? (mode == 'live' ? AppTheme.danger : AppTheme.positive)
         : _operationModeColor(mode);
@@ -522,7 +823,7 @@ class _OperationModeCard extends StatelessWidget {
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Text(isUserMode ? '거래 모드' : strings.operationMode,
+                          Text(modeLabel,
                               style: Theme.of(context).textTheme.titleMedium),
                           Text(
                             isUserMode
@@ -560,7 +861,6 @@ class _OperationModeCard extends StatelessWidget {
                         children: _modeStatePills(
                           strings,
                           controller,
-                          mode,
                           isUserMode,
                         ),
                       ),
@@ -586,31 +886,25 @@ class _OperationModeCard extends StatelessWidget {
   List<Widget> _modeStatePills(
     AppStrings strings,
     DashboardController controller,
-    String mode,
     bool isUserMode,
   ) {
     if (isUserMode) {
       final settings = controller.userTradingSettings;
       return [
         _ModeStatePill(
-          label: 'Dry-run',
-          enabled: mode == 'paper',
-        ),
-        _ModeStatePill(
-          label: 'KIS 스케줄러',
+          label: strings.isKorean ? 'KIS 스케줄러' : 'KIS scheduler',
           enabled: settings['auto_trading_provider'] == null
               ? null
               : settings['auto_trading_provider'] == 'kis' &&
                   settings['auto_trading_enabled'] == true,
         ),
         _ModeStatePill(
-          label: '실주문 허용',
+          label: strings.isKorean ? '실주문 허용' : 'Live permission',
           enabled: settings['live_trading_enabled'] as bool?,
           alert: settings['live_trading_enabled'] == true,
         ),
-        const _ModeStatePill(label: '브로커 동기화', enabled: null),
         _ModeStatePill(
-          label: '긴급 정지',
+          label: strings.isKorean ? '긴급 정지' : 'Kill switch',
           enabled: settings['kill_switch'] as bool?,
           alert: settings['kill_switch'] == true,
         ),
@@ -618,7 +912,7 @@ class _OperationModeCard extends StatelessWidget {
     }
     return [
       _ModeStatePill(
-        label: strings.isKorean ? 'Dry-run' : 'Dry-run',
+        label: 'Dry-run',
         enabled: controller.settings.dryRun,
       ),
       _ModeStatePill(
@@ -632,7 +926,9 @@ class _OperationModeCard extends StatelessWidget {
       ),
       _ModeStatePill(
         label: strings.isKorean ? '브로커 동기화' : 'Broker sync',
-        enabled: controller.automationModeStatus?.brokerSyncHealth == 'healthy',
+        enabled: controller.automationModeStatus == null
+            ? null
+            : controller.automationModeStatus?.brokerSyncHealth == 'healthy',
         alert: controller.automationModeStatus != null &&
             controller.automationModeStatus!.brokerSyncHealth != 'healthy',
       ),
@@ -878,7 +1174,7 @@ class _ModeStatePill extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
-        '$label ${enabled == null ? '미확인' : enabled! ? 'ON' : 'OFF'}',
+        '$label ${enabled == null ? '–' : enabled! ? 'ON' : 'OFF'}',
         style:
             TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700),
       ),
@@ -970,378 +1266,6 @@ Color _executionStatusColor(DashboardController controller) {
   return AppTheme.primaryAccent;
 }
 
-class _PortfolioCard extends StatelessWidget {
-  const _PortfolioCard({
-    required this.controller,
-    this.summaryOverride,
-    this.readOnlyUser = false,
-    this.providerOverride,
-    this.loadingOverride = false,
-    this.userError,
-  });
-
-  final DashboardController controller;
-  final PortfolioSummary? summaryOverride;
-  final bool readOnlyUser;
-  final SelectedProvider? providerOverride;
-  final bool loadingOverride;
-  final String? userError;
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = controller.strings;
-    final isKis = providerOverride == null
-        ? controller.isKisSelected
-        : providerOverride == SelectedProvider.kis;
-    final summary = summaryOverride ??
-        (readOnlyUser
-            ? PortfolioSummary.empty(currency: isKis ? 'KRW' : 'USD')
-            : controller.selectedPortfolioSummary);
-    final unavailable = summaryOverride == null
-        ? !readOnlyUser && controller.selectedPortfolioUnavailable ||
-            summary.hasUnavailableKisData
-        : summary.hasUnavailableKisData;
-    final loaded = readOnlyUser
-        ? summaryOverride != null
-        : summaryOverride != null || controller.portfolioLoaded;
-    if (!loaded || loadingOverride) {
-      return SectionCard(
-        key: const ValueKey('home-portfolio-card'),
-        child: Row(
-          children: [
-            const Icon(
-              Icons.hourglass_empty_outlined,
-              size: 20,
-              color: AppTheme.primaryAccent,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                userError == null
-                    ? strings.connectionLoading(
-                        isKis ? strings.kisBroker : strings.alpacaBroker)
-                    : '\uACC4\uC88C \uC815\uBCF4 \uC870\uD68C\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4.',
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    final total = summary.totalAssetValue ??
-        (!summary.balanceUnavailable &&
-                summary.marketValueKnown &&
-                summary.cashKnown
-            ? (summary.stockEvaluationAmount ?? summary.totalMarketValue) +
-                summary.cash
-            : null);
-    return SectionCard(
-      key: const ValueKey('home-portfolio-card'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(strings.portfolio,
-              style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 10),
-          if (unavailable)
-            _InlineNotice(
-              message: strings.unavailablePortfolio,
-              color: AppTheme.warning,
-            ),
-          if (isKis)
-            _KisPortfolioMetrics(
-              summary: summary,
-              totalAssets: total,
-              isKorean: strings.isKorean,
-              unknownValue: strings.unknownValue,
-              readOnlyUser: summaryOverride != null,
-            )
-          else
-            _ResponsiveMetrics(
-              children: [
-                _Metric(
-                    strings.value,
-                    total == null
-                        ? strings.unknownValue
-                        : _money(summary.currency, total)),
-                _Metric(
-                    strings.isKorean ? '보유주식 평가액' : 'Stock Value',
-                    summary.marketValueKnown && !summary.positionsUnavailable
-                        ? _money(summary.currency, summary.totalMarketValue)
-                        : strings.unknownValue),
-                _Metric(
-                    strings.cash,
-                    summary.cashKnown && !summary.balanceUnavailable
-                        ? _money(summary.currency, summary.cash)
-                        : strings.unknownValue),
-                _Metric(
-                    strings.isKorean ? '주문가능' : 'Orderable Cash',
-                    summary.orderableCash == null
-                        ? strings.unknownValue
-                        : _money(summary.currency, summary.orderableCash!)),
-                _Metric(
-                    strings.pnl,
-                    summary.unrealizedPlKnown && !summary.positionsUnavailable
-                        ? _signedMoney(
-                            summary.currency, summary.totalUnrealizedPl)
-                        : strings.unknownValue,
-                    color: summary.totalUnrealizedPl >= 0
-                        ? AppTheme.positive
-                        : AppTheme.danger),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _KisPortfolioMetrics extends StatelessWidget {
-  const _KisPortfolioMetrics({
-    required this.summary,
-    required this.totalAssets,
-    required this.isKorean,
-    required this.unknownValue,
-    this.readOnlyUser = false,
-  });
-
-  final PortfolioSummary summary;
-  final double? totalAssets;
-  final bool isKorean;
-  final String unknownValue;
-  final bool readOnlyUser;
-
-  @override
-  Widget build(BuildContext context) {
-    final stockValue =
-        summary.stockEvaluationAmount ?? summary.totalMarketValue;
-    final cashBalance = summary.cashBalance ?? summary.cash;
-    final cashKnown = summary.cashBalance != null || summary.cashKnown;
-    final plLabel = isKorean ? '평가손익' : 'Unrealized P/L';
-
-    return _ResponsiveMetrics(
-      children: [
-        _Metric(
-          isKorean ? '총자산' : 'Total Assets',
-          totalAssets == null || summary.balanceUnavailable
-              ? unknownValue
-              : _kisMoney(summary.currency, totalAssets!),
-        ),
-        _Metric(
-          isKorean ? '보유주식 평가액' : 'Stock Value',
-          summary.positionsUnavailable || !summary.marketValueKnown
-              ? unknownValue
-              : _kisMoney(summary.currency, stockValue),
-        ),
-        _Metric(
-          isKorean ? '예수금' : 'Cash Balance',
-          cashKnown && !summary.balanceUnavailable
-              ? _kisMoney(summary.currency, cashBalance)
-              : unknownValue,
-        ),
-        _Metric(
-          readOnlyUser
-              ? '\uB9E4\uC218\uAC00\uB2A5\uAE08\uC561'
-              : isKorean
-                  ? '주문가능'
-                  : 'Orderable Cash',
-          summary.balanceUnavailable
-              ? unknownValue
-              : _kisOrderableCash(summary, isKorean: isKorean),
-        ),
-        _Metric(
-          plLabel,
-          summary.positionsUnavailable || !summary.unrealizedPlKnown
-              ? unknownValue
-              : _signedKisMoney(summary.currency, summary.totalUnrealizedPl),
-          color: summary.totalUnrealizedPl >= 0
-              ? AppTheme.positive
-              : AppTheme.danger,
-        ),
-      ],
-    );
-  }
-}
-
-class _PositionsCard extends StatefulWidget {
-  const _PositionsCard({
-    super.key,
-    required this.controller,
-    this.summaryOverride,
-    this.readOnlyUser = false,
-    this.loadingOverride = false,
-    this.userError,
-  });
-
-  final DashboardController controller;
-  final PortfolioSummary? summaryOverride;
-  final bool readOnlyUser;
-  final bool loadingOverride;
-  final String? userError;
-
-  @override
-  State<_PositionsCard> createState() => _PositionsCardState();
-}
-
-class _PositionsCardState extends State<_PositionsCard>
-    with AutomaticKeepAliveClientMixin {
-  bool _expanded = false;
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final controller = widget.controller;
-    final summaryOverride = widget.summaryOverride;
-    final readOnlyUser = widget.readOnlyUser;
-    final loadingOverride = widget.loadingOverride;
-    final userError = widget.userError;
-    final strings = controller.strings;
-    final providedSummary = summaryOverride;
-    final isKis = providedSummary == null
-        ? controller.isKisSelected
-        : providedSummary.currency.toUpperCase() == 'KRW';
-    final summary = providedSummary ??
-        (readOnlyUser
-            ? PortfolioSummary.empty(currency: isKis ? 'KRW' : 'USD')
-            : controller.selectedPortfolioSummary);
-    final positions =
-        (_expanded ? summary.positions : summary.positions.take(3))
-            .toList(growable: false);
-    return SectionCard(
-      key: const ValueKey('home-positions-card'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(strings.currentPositions,
-              style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          if (loadingOverride ||
-              (!readOnlyUser &&
-                  summaryOverride == null &&
-                  !controller.portfolioLoaded))
-            Text(
-                strings.connectionLoading(
-                    isKis ? strings.kisBroker : strings.alpacaBroker),
-                style: const TextStyle(color: Colors.white70))
-          else if (readOnlyUser && summaryOverride == null && userError != null)
-            const Text(
-              '\uACC4\uC88C \uC815\uBCF4\uB97C \uC870\uD68C\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.',
-              style: TextStyle(color: AppTheme.warning),
-            )
-          else if (summary.positionsUnavailable)
-            Text(strings.unavailablePortfolio,
-                style: const TextStyle(color: AppTheme.warning))
-          else if (positions.isEmpty)
-            Text(strings.noHeldPositions,
-                style: const TextStyle(color: Colors.white70))
-          else
-            for (final position in positions)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        position.name.isEmpty
-                            ? position.symbol
-                            : '${position.name} (${position.symbol})',
-                        softWrap: true,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text('${strings.qty} ${_number(position.qty)}',
-                        style: const TextStyle(color: Colors.white70)),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        position.unrealizedPlKnown
-                            ? _signedMoney(
-                                summary.currency, position.unrealizedPl)
-                            : strings.unknownValue,
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          color: position.unrealizedPl >= 0
-                              ? AppTheme.positive
-                              : AppTheme.danger,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          if (summary.positions.length > 3 && !loadingOverride)
-            TextButton(
-              key: const ValueKey('home-positions-toggle'),
-              onPressed: () => setState(() => _expanded = !_expanded),
-              child:
-                  Text(_expanded ? '접기' : '전체 ${summary.positions.length}개 보기'),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DecisionCard extends StatelessWidget {
-  const _DecisionCard(
-      {required this.controller, this.nowKst, this.userScoped = false});
-
-  final DashboardController controller;
-  final DateTime Function()? nowKst;
-  final bool userScoped;
-
-  @override
-  Widget build(BuildContext context) {
-    return HomeLatestAiDecisionCard(
-        controller: controller, nowKst: nowKst, userScoped: userScoped);
-  }
-}
-
-class _Metric extends StatelessWidget {
-  const _Metric(this.label, this.value, {this.color});
-
-  final String label;
-  final String value;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(color: Colors.white54)),
-        const SizedBox(height: 3),
-        Text(value,
-            style: TextStyle(fontWeight: FontWeight.w800, color: color)),
-      ],
-    );
-  }
-}
-
-class _ResponsiveMetrics extends StatelessWidget {
-  const _ResponsiveMetrics({required this.children});
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) =>
-      LayoutBuilder(builder: (context, constraints) {
-        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-        final columns = constraints.maxWidth >= 850 * scale
-            ? 5
-            : constraints.maxWidth >= 500 * scale
-                ? 3
-                : 2;
-        const gap = 12.0;
-        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
-        return Wrap(spacing: gap, runSpacing: 10, children: [
-          for (final child in children) SizedBox(width: width, child: child),
-        ]);
-      });
-}
-
 class _InlineNotice extends StatelessWidget {
   const _InlineNotice({required this.message, required this.color});
 
@@ -1364,68 +1288,4 @@ class _InlineNotice extends StatelessWidget {
       ),
     );
   }
-}
-
-String _money(String currency, double value) {
-  final code = currency.trim().toUpperCase();
-  if (code == 'KRW') return '₩${value.toStringAsFixed(0)}';
-  return '${code == 'USD' || code.isEmpty ? '\$' : '$code '}${value.toStringAsFixed(2)}';
-}
-
-String _signedMoney(String currency, double value) {
-  final sign = value > 0 ? '+' : '';
-  return '$sign${_money(currency, value)}';
-}
-
-String _kisMoney(String currency, double value) {
-  final normalizedCurrency = currency.trim().toUpperCase();
-  if (normalizedCurrency != 'KRW') return _money(currency, value);
-
-  const won = '\u20a9';
-  final sign = value < 0 ? '-' : '';
-  return '$sign$won${_groupedWhole(value.abs())}';
-}
-
-String _signedKisMoney(String currency, double value) {
-  if (currency.trim().toUpperCase() != 'KRW') {
-    return _signedMoney(currency, value);
-  }
-
-  final sign = value > 0
-      ? '+'
-      : value < 0
-          ? '-'
-          : '';
-  return '$sign${_kisMoney(currency, value.abs())}';
-}
-
-String _kisOrderableCash(
-  PortfolioSummary summary, {
-  required bool isKorean,
-}) {
-  final value = summary.orderableCash;
-  if (value != null) return _kisMoney(summary.currency, value);
-  if (summary.orderableCashStatus?.trim().toLowerCase() ==
-      'candidate_required') {
-    return isKorean ? '종목 선택 후 계산' : 'Calculated per order';
-  }
-  return '--';
-}
-
-String _groupedWhole(double value) {
-  final digits = value.round().toString();
-  return digits.replaceAllMapped(
-    RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
-    (match) => '${match[1]},',
-  );
-}
-
-String _number(double value) {
-  if (value == value.roundToDouble()) return value.toStringAsFixed(0);
-  return value.toStringAsFixed(2);
-}
-
-String _timeLabel(DateTime value) {
-  final local = value.toLocal();
-  return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
 }

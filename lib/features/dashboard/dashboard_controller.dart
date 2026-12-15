@@ -285,9 +285,10 @@ class DashboardController extends ChangeNotifier {
   bool tradeFillLoadingMore = false;
   bool _tradeFillRequested = false;
   int _tradeFillRequestVersion = 0;
+  int _brokerConnectionRevision = 0;
 
   String get tradeFillContextKey =>
-      '$_authSessionGeneration:$_authenticatedRegularUserScope:$selectedProviderCode';
+      '$_authSessionGeneration:$_authenticatedRegularUserScope:$selectedProviderCode:$_brokerConnectionRevision';
 
   Future<void> loadTradeFills(
       {bool force = false, String? period, bool more = false}) async {
@@ -862,14 +863,20 @@ class DashboardController extends ChangeNotifier {
   UserBrokerAccountLoadState alpacaUserAccountLoadState =
       UserBrokerAccountLoadState.idle;
   Map<String, dynamic> userTradingSettings = const {};
+  Map<String, dynamic>? userHomeRiskStatus;
+  int _userHomeRiskRequest = 0;
   bool userTradingSettingsLoaded = false;
   String? userTradingSettingsError;
   AutomationStrategyProfileList? userHomeAutomationProfiles;
+  AutomationStrategyProfileList? adminHomeAutomationProfiles;
   String? userHomeAutomationProfilesError;
   bool userHomeContextLoading = false;
   String? userHomeContextError;
 
   int? get authenticatedRegularOwnerUserId => _authenticatedRegularUserId;
+  bool get isRegularUserSession =>
+      _authenticatedRegularUserScope != null ||
+      (_authenticatedSessionIdentity?.startsWith('user:') ?? false);
   int? _authenticatedRegularUserId;
 
   bool get regularUserHomeBootstrapStarted =>
@@ -879,6 +886,36 @@ class DashboardController extends ChangeNotifier {
 
   Future<void> waitForRegularUserHomeContext() async {
     await _regularUserContextReadyCompleter?.future;
+  }
+
+  void applyHomeAutomationProfiles(AutomationStrategyProfileList profiles,
+      {required bool userScoped}) {
+    if (_disposed ||
+        _authenticatedSessionInvalidated ||
+        userScoped != isRegularUserSession) {
+      return;
+    }
+    if (userScoped) {
+      userHomeAutomationProfiles = profiles;
+    } else {
+      adminHomeAutomationProfiles = profiles;
+    }
+    notifyListeners();
+  }
+
+  void applyUserHomeTradingSettings(Map<String, dynamic> values) {
+    if (_disposed ||
+        _authenticatedSessionInvalidated ||
+        !isRegularUserSession) {
+      return;
+    }
+    if (mapEquals(values, userTradingSettings) && userTradingSettingsLoaded) {
+      return;
+    }
+    userTradingSettings = values;
+    userTradingSettingsLoaded = true;
+    notifyListeners();
+    unawaited(refreshUserHomeRisk());
   }
 
   /// Presentation state for the account/portfolio connection indicator.
@@ -933,6 +970,7 @@ class DashboardController extends ChangeNotifier {
     userBrokerAccountsLoading = false;
     userBrokerAccountsError = null;
     userTradingSettings = const {};
+    userHomeRiskStatus = null;
     userTradingSettingsLoaded = false;
     userTradingSettingsError = null;
     userHomeAutomationProfiles = null;
@@ -1273,6 +1311,33 @@ class DashboardController extends ChangeNotifier {
   }
 
   Future<void> refreshUserBrokerAccounts() => loadUserBrokerAccounts();
+
+  Future<void> refreshChangedUserBrokerConnection(String provider) async {
+    final session = _authSessionGeneration;
+    await waitForRegularUserHomeContext();
+    if (!_isCurrentAuthSession(session) || !isRegularUserSession) return;
+    // A credential change can replace an account in the same environment.
+    // Retire its snapshot and any fills requested with the old connection.
+    _userAccountContextVersion += 1;
+    _userBrokerAccountsFuture = null;
+    _userBrokerAccountsFutureProvider = null;
+    if (provider == selectedProviderCode) {
+      _brokerConnectionRevision += 1;
+      _clearTradeFills();
+    }
+    _setUserAccountFailure(provider, 'broker_connection_changed');
+    if (provider == selectedProviderCode ||
+        userBrokerAccountLoadingFor(selectedProvider)) {
+      await loadUserBrokerAccounts(provider: selectedProviderCode);
+    } else {
+      final context = _userAccountContextVersion;
+      final credentials = await _fetchRegularUserBrokers();
+      if (context != _userAccountContextVersion || credentials == null) return;
+      userBrokerCredentials = credentials;
+      userBrokerAccountsLoading = false;
+      notifyListeners();
+    }
+  }
 
   Future<void> _loadUserBrokerAccounts({
     required bool silent,
@@ -1629,6 +1694,7 @@ class DashboardController extends ChangeNotifier {
       if (!_isCurrentAuthSession(sessionGeneration)) return;
       await refreshSchedulerStatus(silent: true);
       if (!_isCurrentAuthSession(sessionGeneration)) return;
+      if (schedulerStatusError == null) adminHomeAutomationProfiles = null;
       await refreshAgentChatLiveOrderReadiness(silent: true);
       if (!_isCurrentAuthSession(sessionGeneration)) return;
       await refreshKisSchedulerStatus(silent: true);
@@ -1684,6 +1750,7 @@ class DashboardController extends ChangeNotifier {
     // User Home never reuses the Admin operations signal feed.
     automationRecentSignals = const [];
     _startTodayAiDecisionLoad(userScoped: true);
+    unawaited(refreshUserHomeRisk());
     try {
       final runs = await apiClient.fetchUserTradingRuns(limit: 50);
       if (!_isCurrentAuthSession(sessionGeneration)) return;
@@ -1699,6 +1766,35 @@ class DashboardController extends ChangeNotifier {
     homeRecentActivityError =
         hadError ? 'User recent activity unavailable.' : null;
     homeRecentActivityLoaded = true;
+    notifyListeners();
+  }
+
+  Future<void> refreshUserHomeRisk() async {
+    final session = _authSessionGeneration;
+    await waitForRegularUserHomeContext();
+    if (!_isCurrentAuthSession(session) || !isRegularUserSession) return;
+    final version = ++_userHomeRiskRequest;
+    final selected = _providerContextVersion;
+    final provider = selectedProviderCode;
+    final market = isKisSelected ? 'KR' : 'US';
+    Map<String, dynamic>? risk;
+    try {
+      final response = await apiClient.fetchUserTradingRiskStatus(
+        provider: provider,
+        market: market,
+      );
+      if (response['provider'] == provider && response['market'] == market) {
+        risk = response;
+      }
+    } catch (_) {
+      // Risk usage is optional presentation data.
+    }
+    if (!_isCurrentAuthSession(session) ||
+        version != _userHomeRiskRequest ||
+        selected != _providerContextVersion) {
+      return;
+    }
+    userHomeRiskStatus = risk;
     notifyListeners();
   }
 
@@ -1967,7 +2063,13 @@ class DashboardController extends ChangeNotifier {
     portfolioManagementError = null;
     if (!silent) notifyListeners();
     try {
+      final version = _providerContextVersion;
       await _refreshPortfolioSummaries();
+      if (version == _providerContextVersion &&
+          isKisSelected &&
+          !selectedPortfolioSummary.positionsUnavailable) {
+        await _refreshKisManagedPositions(contextVersion: version);
+      }
       _rebuildPortfolioManagementItems();
       return const ActionResult(
         success: true,
@@ -2515,6 +2617,7 @@ class DashboardController extends ChangeNotifier {
           provider: selectedProviderCode,
           silent: true,
         ));
+        unawaited(refreshUserHomeRisk());
       }
       return;
     }
@@ -2565,6 +2668,7 @@ class DashboardController extends ChangeNotifier {
 
   void _clearProviderScopedState() {
     _clearTradeFills();
+    userHomeRiskStatus = null;
     _marketRegimeRequestVersion += 1;
     marketRegime = null;
     marketRegimeLoading = false;
@@ -8255,8 +8359,15 @@ class DashboardController extends ChangeNotifier {
     }
   }
 
+  Future<void> refreshSelectedAccount() => isRegularUserSession
+      ? loadUserBrokerAccounts(provider: selectedProviderCode)
+      : _refreshPortfolioSummaries();
+
   Future<void> _refreshPortfolioSummaries(
       {int? contextVersion, bool loginRefresh = false}) {
+    if (_disposed || _authenticatedSessionInvalidated || isRegularUserSession) {
+      return Future<void>.value();
+    }
     final version = contextVersion ?? _providerContextVersion;
     if (version != _providerContextVersion) return Future<void>.value();
     final pending = _portfolioRefreshFuture;
@@ -8304,9 +8415,17 @@ class DashboardController extends ChangeNotifier {
       final summary = await apiClient.fetchUsPortfolioSummary();
       if (contextVersion == _providerContextVersion &&
           selectedProvider == SelectedProvider.alpaca) {
+        if (summary.balanceUnavailable &&
+            summary.positionsUnavailable &&
+            summary.openOrdersUnavailable) {
+          portfolioLoadError = 'Alpaca account data unavailable';
+          if (portfolioLoaded) return;
+        }
         usPortfolioSummary = summary;
-        portfolioLoaded = true;
-        portfolioLoadedAt = DateTime.now();
+        portfolioLoaded = !summary.positionsUnavailable ||
+            !summary.balanceUnavailable ||
+            !summary.openOrdersUnavailable;
+        if (portfolioLoaded) portfolioLoadedAt = DateTime.now();
       }
     } catch (error) {
       if (contextVersion == _providerContextVersion &&
@@ -8326,19 +8445,34 @@ class DashboardController extends ChangeNotifier {
           selectedProvider != SelectedProvider.kis) {
         return;
       }
-      krPortfolioSummary = summary;
-      portfolioLoaded = true;
-      portfolioLoadedAt = DateTime.now();
       krPortfolioUnavailable = summary.hasUnavailableKisData;
       krPortfolioError = krPortfolioUnavailable
           ? summary.kisAuthErrorMessage ??
               'KIS account data partially unavailable'
           : null;
+      final accountUnavailable =
+          summary.balanceUnavailable && summary.positionsUnavailable;
+      if (accountUnavailable) {
+        portfolioLoadError = krPortfolioError;
+        if (portfolioLoaded &&
+            summary.environment != null &&
+            summary.environment == krPortfolioSummary.environment) {
+          return;
+        }
+      }
+      krPortfolioSummary = summary;
+      portfolioLoaded = true;
+      if (summary.staleAccountSnapshotAt != null) {
+        portfolioLoadedAt = summary.staleAccountSnapshotAt;
+      } else if (!accountUnavailable && !summary.isStale) {
+        portfolioLoadedAt = summary.accountSnapshotAt ??
+            (!summary.balanceUnavailable ? DateTime.now() : null);
+      } else {
+        portfolioLoadedAt = null;
+      }
       if (summary.positionsUnavailable) {
         kisManagedPositions = const [];
         kisManagedPositionsError = null;
-      } else {
-        await _refreshKisManagedPositions(contextVersion: contextVersion);
       }
     } catch (error) {
       if (contextVersion != _providerContextVersion ||
