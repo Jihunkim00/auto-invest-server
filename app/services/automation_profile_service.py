@@ -107,6 +107,31 @@ class AutomationProfileConflict(ValueError):
     pass
 
 
+_RESERVED_STRATEGY_FIELDS = frozenset({
+    "settings_json", "strategy_id", "strategy_version", "strategy_version_id", "analysis_strategy",
+    "analysis_strategy_id", "analysis_strategy_version", "strategy_config", "strategy_configuration",
+    "research_strategy", "research_strategy_id", "research_strategy_version", "research_pin",
+    "strategy_version_ref", "strategy_reference", "analysis_strategy_ref", "research_strategy_ref",
+    "pattern_a", "pattern_c", "final_score", "execution_authority", "live_approval", "safety_bypass",
+})
+
+
+def _reject_strategy_fields(value: dict[str, Any]) -> None:
+    pending = [((), value)]
+    while pending:
+        path, item = pending.pop()
+        if isinstance(item, dict):
+            for key, child in item.items():
+                location = (*path, str(key))
+                if key in _RESERVED_STRATEGY_FIELDS:
+                    raise AutomationProfileValidationError([{
+                        "field": ".".join(location), "message": "reserved for the strategy API",
+                    }])
+                pending.append((location, child))
+        elif isinstance(item, list):
+            pending.extend(((*path, str(index)), child) for index, child in enumerate(item))
+
+
 class AutomationProfileService:
     def __init__(self, *, runtime_settings: RuntimeSettingService | None = None) -> None:
         self.runtime_settings = runtime_settings or RuntimeSettingService()
@@ -284,6 +309,7 @@ class AutomationProfileService:
         *,
         owner_user_id: int | None = None,
     ) -> dict[str, Any]:
+        _reject_strategy_fields(request.model_dump(exclude_unset=True))
         client_request_id = (
             str(request.client_request_id or '').strip()
             if owner_user_id is not None
@@ -783,6 +809,7 @@ class AutomationProfileService:
             owner_user_id=owner_user_id,
             admin_user_id=admin_user_id,
         )
+        _reject_strategy_fields({"universe": universe})
         current = self._settings(row)
         current['universe'] = _deep_merge(current['universe'], universe)
         candidate = self._normalize_settings(current)
@@ -941,6 +968,8 @@ class AutomationProfileService:
 
     def _normalize_request(self, request: AutomationProfileWriteRequest, *, current: dict[str, Any] | None = None, require_identity: bool) -> dict[str, Any]:
         payload = request.model_dump(exclude_unset=True)
+        if not require_identity:
+            _reject_strategy_fields(payload)
         base = current or {
             'profile_key': None,
             'name': None,

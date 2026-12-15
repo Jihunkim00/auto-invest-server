@@ -38,6 +38,7 @@ from app.routes.quant_ab import router as quant_ab_router
 from app.routes.scheduler import router as scheduler_router
 from app.routes.signals import router as signals_router
 from app.routes.strategy import router as strategy_router
+from app.routes.strategy_versions import router as strategy_versions_router
 from app.routes.strategy_auto_buy_operations import (
     router as strategy_auto_buy_operations_router,
 )
@@ -130,6 +131,7 @@ app.include_router(logs_router)
 app.include_router(market_analysis_router)
 app.include_router(signals_router)
 app.include_router(strategy_router)
+app.include_router(strategy_versions_router)
 app.include_router(strategy_auto_buy_operations_router)
 app.include_router(strategy_auto_buy_scheduler_router)
 app.include_router(strategy_dry_run_router)

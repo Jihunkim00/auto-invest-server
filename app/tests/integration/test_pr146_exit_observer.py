@@ -436,8 +436,11 @@ def test_checkpoint_write_busy_and_sqlite_full_are_diagnostic_only(db, monkeypat
     def full(database, build_rows):
         def configure(conn):
             conn.execute('PRAGMA max_page_count=' + str(conn.execute('PRAGMA page_count').fetchone()[0]))
+            page_size = conn.execute('PRAGMA page_size').fetchone()[0]
+            free_pages = conn.execute('PRAGMA freelist_count').fetchone()[0]
             rows = build_rows(conn)
-            rows[0]['evidence_json'] = 'x' * (8 * 1024 * 1024)
+            # Deleted rows in other tests can leave reusable pages in this database.
+            rows[0]['evidence_json'] = 'x' * ((free_pages + 1) * page_size)
             return rows
         try:
             original(database, configure)
