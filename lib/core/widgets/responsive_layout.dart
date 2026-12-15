@@ -14,7 +14,7 @@ enum ViewportSize {
       };
 
   bool get isDesktop => this == desktop || this == wideDesktop;
-  double get dashboardMaxWidth => this == wideDesktop ? 2048 : 1360;
+  double get dashboardMaxWidth => this == wideDesktop ? 1600 : 1280;
 }
 
 /// Supplies the shell viewport to pages whose constraints exclude navigation.
@@ -23,6 +23,13 @@ class ResponsiveViewport extends InheritedWidget {
       {super.key, required this.size, required super.child});
 
   final ViewportSize size;
+
+  static bool hasDesktopShell(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<ResponsiveViewport>()
+          ?.size
+          .isDesktop ??
+      false;
 
   static ViewportSize of(BuildContext context, BoxConstraints constraints) =>
       context.dependOnInheritedWidgetOfExactType<ResponsiveViewport>()?.size ??

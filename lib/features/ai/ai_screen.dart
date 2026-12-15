@@ -55,16 +55,21 @@ class _AiScreenState extends State<AiScreen> {
           final size = ResponsiveViewport.of(context, constraints);
           final desktop = size.isDesktop;
           final header = Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            padding: desktop
+                ? const EdgeInsets.fromLTRB(AppTheme.desktopInset, 20,
+                    AppTheme.desktopInset, AppTheme.desktopGap)
+                : const EdgeInsets.fromLTRB(16, 14, 16, 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.auto_awesome,
-                        color: AppTheme.primaryAccent),
-                    const SizedBox(width: 10),
+                    if (!desktop) ...[
+                      const Icon(Icons.auto_awesome,
+                          color: AppTheme.primaryAccent),
+                      const SizedBox(width: 10),
+                    ],
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -75,8 +80,10 @@ class _AiScreenState extends State<AiScreen> {
                           const SizedBox(height: 4),
                           Text(
                             strings.agentAssistantSubtitle,
-                            style: const TextStyle(
-                                color: Colors.white70, height: 1.35),
+                            style: desktop
+                                ? Theme.of(context).textTheme.bodySmall
+                                : const TextStyle(
+                                    color: Colors.white70, height: 1.35),
                           ),
                         ],
                       ),
@@ -96,8 +103,8 @@ class _AiScreenState extends State<AiScreen> {
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
-              constraints:
-                  BoxConstraints(maxWidth: desktop ? 1480 : double.infinity),
+              constraints: BoxConstraints(
+                  maxWidth: desktop ? size.dashboardMaxWidth : double.infinity),
               child: Column(children: [
                 header,
                 Expanded(

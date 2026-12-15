@@ -141,7 +141,7 @@ void main() {
     expect(api.calls.single['offset'], 0);
     await tester.tap(find.byIcon(Icons.home_outlined));
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.account_balance_wallet_outlined));
+    await tester.tap(find.byKey(const ValueKey('desktop-destination-2')));
     await tester.pumpAndSettle();
     expect(api.calls, hasLength(1));
 
@@ -215,7 +215,11 @@ void main() {
     await _mount(tester, controller, app: true);
     await tester.tap(find.byKey(const ValueKey('home-open-assets')));
     await tester.pumpAndSettle();
-    expect(find.text('KIS / KR · LIVE · KRW'), findsOneWidget);
+    final contextBar = find.byKey(const ValueKey('desktop-context-bar'));
+    for (final label in ['KIS', 'KR', 'LIVE']) {
+      expect(find.descendant(of: contextBar, matching: find.text(label)), findsOneWidget);
+    }
+    expect(find.text('KRW'), findsOneWidget);
     expect(find.textContaining('2026-12-14 10:00:00 KST'), findsOneWidget);
     expect(find.text('이전 계좌 정보'), findsOneWidget);
     expect(find.text('₩0'), findsWidgets);

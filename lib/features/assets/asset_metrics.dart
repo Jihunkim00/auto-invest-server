@@ -61,27 +61,45 @@ class AssetMetrics extends StatelessWidget {
 }
 
 class AssetMetric extends StatelessWidget {
-  const AssetMetric(this.label, this.value, {super.key, this.profit});
+  const AssetMetric(this.label, this.value,
+      {super.key, this.profit, this.prominent = false, this.icon});
 
   final String label;
   final String value;
   final double? profit;
+  final bool prominent;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 3),
+          if (icon case final glyph?)
+            Row(children: [
+              Expanded(
+                  child: Text(label,
+                      style: Theme.of(context).textTheme.bodySmall)),
+              const SizedBox(width: 6),
+              Icon(glyph,
+                  size: 19, color: Theme.of(context).colorScheme.primary),
+            ])
+          else
+            Text(label, style: Theme.of(context).textTheme.bodySmall),
+          SizedBox(height: prominent ? 8 : 3),
           Text(
             value,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  color: switch (profit) {
-                    final double amount when amount > 0 => AppTheme.positive,
-                    final double amount when amount < 0 => AppTheme.danger,
-                    _ => null,
-                  },
-                ),
+            style: (prominent
+                    ? Theme.of(context).textTheme.headlineSmall
+                    : Theme.of(context).textTheme.titleMedium)
+                ?.copyWith(
+              fontFeatures:
+                  prominent ? const [FontFeature.tabularFigures()] : null,
+              color: switch (profit) {
+                final double amount when amount > 0 => AppTheme.positive,
+                final double amount when amount < 0 => AppTheme.danger,
+                _ => null,
+              },
+            ),
           ),
         ],
       );

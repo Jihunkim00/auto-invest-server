@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/i18n/app_language.dart';
+import '../../../core/theme/app_theme.dart';
 
 import '../../../core/utils/kr_stock_catalog.dart';
 import '../../../core/utils/kr_symbol.dart';
@@ -167,7 +168,7 @@ class _TodayDecisionSurface extends StatelessWidget {
       ...feed.executionHistory,
     ];
     final upcoming = slots.where((slot) => slot != latest && slot.isPending);
-    final recent = executed.skip(1).take(3).toList();
+    final timeline = executed.isNotEmpty ? executed.take(4) : slots.take(1);
     final message = controller.todayAiDecisionsError != null
         ? (ko
             ? controller.todayAiDecisionsError
@@ -176,6 +177,15 @@ class _TodayDecisionSurface extends StatelessWidget {
             ? (ko ? '오늘의 프로필 슬롯 결과가 없습니다.' : 'No profile decisions today.')
             : null;
     final extra = <Widget>[
+      if (desktop &&
+          latest != null &&
+          message == null &&
+          controller.todayAiDecisionsLoaded)
+        _TodayDecisionSlot(
+            controller: controller,
+            slot: latest,
+            showAnalysisAction: true,
+            showDiagnosticCodes: true),
       if (CV3ShadowResult.slotStatus(feed.shadowAnalysisStatus)
           case final status?)
         Text(status),
@@ -194,7 +204,8 @@ class _TodayDecisionSurface extends StatelessWidget {
         const SizedBox(height: 8),
         Text(ko ? '이전 슬롯 실행 이력' : 'Previous slots'),
         for (final slot in previous)
-          _TodayDecisionSlot(controller: controller, slot: slot),
+          _TodayDecisionSlot(
+              controller: controller, slot: slot, showDiagnosticCodes: desktop),
       ],
       if (controller.todayAiDecisionsLoaded &&
           message == null &&
@@ -202,27 +213,38 @@ class _TodayDecisionSurface extends StatelessWidget {
         const SizedBox(height: 8),
         Text(ko ? '예정된 분석' : 'Upcoming analyses'),
         for (final slot in upcoming)
-          _TodayDecisionSlot(controller: controller, slot: slot),
+          _TodayDecisionSlot(
+              controller: controller, slot: slot, showDiagnosticCodes: desktop),
       ],
     ];
     return SectionCard(
       key: const ValueKey('home-latest-ai-decision-card-surface'),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: desktop
+          ? const EdgeInsets.all(AppTheme.desktopGap)
+          : const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.auto_awesome_outlined, size: 20),
+              Icon(Icons.auto_awesome_outlined,
+                  size: 20, color: desktop ? AppTheme.desktopAccent : null),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  ko
-                      ? (compact ? '최신 AI 판단' : '오늘의 AI 판단')
-                      : 'Latest AI decision',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+                  desktop
+                      ? (ko ? '오늘의 분석 타임라인' : 'Daily analysis timeline')
+                      : ko
+                          ? (compact ? '최신 AI 판단' : '오늘의 AI 판단')
+                          : 'Latest AI decision',
+                  style: desktop
+                      ? Theme.of(context).textTheme.titleLarge
+                      : const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
+              if (desktop && feed.tradeDateKst.isNotEmpty)
+                Text(feed.tradeDateKst,
+                    style: Theme.of(context).textTheme.bodySmall),
               if (!compact && feed.profileName?.trim().isNotEmpty == true)
                 Flexible(
                   child: Text(
@@ -251,18 +273,13 @@ class _TodayDecisionSurface extends StatelessWidget {
               key: const ValueKey('home-ai-today-empty'),
               style: const TextStyle(color: Colors.white60),
             )
+          else if (desktop)
+            _DailyAnalysisTimeline(controller: controller, slots: timeline)
           else if (latest != null)
             _TodayDecisionSlot(
                 controller: controller,
                 slot: latest,
                 showAnalysisAction: compact),
-          if (desktop &&
-              controller.todayAiDecisionsLoaded &&
-              message == null &&
-              recent.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            _RecentDecisionsTable(controller: controller, slots: recent),
-          ],
           if (compact && extra.isNotEmpty)
             ExpansionTile(
               key: const ValueKey('home-ai-slot-history'),
@@ -279,58 +296,141 @@ class _TodayDecisionSurface extends StatelessWidget {
   }
 }
 
-class _RecentDecisionsTable extends StatelessWidget {
-  const _RecentDecisionsTable({required this.controller, required this.slots});
+class _DailyAnalysisTimeline extends StatelessWidget {
+  const _DailyAnalysisTimeline({required this.controller, required this.slots});
 
   final DashboardController controller;
-  final List<AutomationTodayDecisionSlot> slots;
+  final Iterable<AutomationTodayDecisionSlot> slots;
 
   @override
   Widget build(BuildContext context) {
     final ko = controller.strings.isKorean;
-    TableRow row(List<String> values, {bool heading = false}) => TableRow(
-          children: [
-            for (final value in values)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Text(value,
-                    style: heading
-                        ? Theme.of(context).textTheme.labelMedium
-                        : null),
-              ),
-          ],
+    final text = Theme.of(context).textTheme;
+    Widget cell(Widget child) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: child,
         );
     return Table(
-      key: const ValueKey('home-recent-decision-table'),
+      key: const ValueKey('home-daily-analysis-timeline'),
+      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
       columnWidths: const {
-        0: FixedColumnWidth(84),
-        1: FlexColumnWidth(2),
-        2: FlexColumnWidth(2),
-        3: FlexColumnWidth(5)
+        0: FlexColumnWidth(1),
+        1: FlexColumnWidth(2.55),
+        2: FlexColumnWidth(1.45),
+        3: FlexColumnWidth(5),
       },
-      border: TableBorder(
-          horizontalInside: BorderSide(color: Theme.of(context).dividerColor)),
+      border: const TableBorder(
+        horizontalInside: BorderSide(color: AppTheme.desktopBorder),
+        bottom: BorderSide(color: AppTheme.desktopBorder),
+      ),
       children: [
-        row(
-            ko
+        TableRow(
+          decoration: BoxDecoration(
+              color: AppTheme.desktopRaised,
+              borderRadius: BorderRadius.circular(7)),
+          children: [
+            for (final title in ko
                 ? ['시간 (KST)', '종목', '결과', '판단 사유']
-                : ['Slot (KST)', 'Symbol', 'Result', 'Decision reason'],
-            heading: true),
+                : ['Slot (KST)', 'Symbol', 'Result', 'Decision reason'])
+              cell(Text(title, style: text.labelMedium)),
+          ],
+        ),
         for (final slot in slots)
-          row([
-            slot.schedulerSlot,
-            _displaySymbol(controller, slot.symbol ?? '', slot.symbolName),
-            slot.executionBlocked
-                ? (ko ? '차단' : 'Blocked')
-                : (slot.action ?? slot.signalStatus ?? slot.status)
-                    .toUpperCase(),
-            slot.orderBlockReason ??
-                slot.finalFailureReason ??
-                slot.reason ??
-                slot.aiReason ??
-                controller.strings.unknownValue,
-          ]),
+          TableRow(
+              key: ValueKey('home-timeline-slot-${slot.schedulerSlot}'),
+              children: [
+                cell(Text(slot.schedulerSlot, style: text.labelLarge)),
+                cell(Text(slot.symbol?.trim().isNotEmpty == true
+                    ? _displaySymbol(controller, slot.symbol!, slot.symbolName)
+                    : (ko ? '종목 없음' : 'No symbol'))),
+                cell(_TimelineStatus(
+                    key: ValueKey('home-timeline-result-${slot.schedulerSlot}'),
+                    slot: slot,
+                    ko: ko)),
+                cell(
+                    Text(_timelineReason(slot, ko: ko), style: text.bodySmall)),
+              ]),
       ],
+    );
+  }
+}
+
+bool _analysisFailed(AutomationTodayDecisionSlot slot) =>
+    slot.status.trim().toLowerCase() == 'failed' ||
+    slot.analysisStatus?.trim().toLowerCase() == 'failed' ||
+    slot.analysisExecutionStatus?.trim().toLowerCase() == 'failed';
+
+String _timelineReason(AutomationTodayDecisionSlot slot, {required bool ko}) {
+  if (slot.executionReasonCode == 'scheduler_task_expired_before_buy') {
+    return ko
+        ? '제한 시간 안에 매수 단계까지 진행하지 못했습니다.'
+        : 'The task expired before it reached the buy step.';
+  }
+  final label = slot.executionReasonLabel(english: !ko);
+  if (label != null) return label;
+  for (final reason in [
+    slot.orderBlockReason,
+    slot.finalFailureReason,
+    slot.reason,
+    slot.aiReason
+  ]) {
+    if (reason != null && reason.trim().contains(' ')) return reason.trim();
+  }
+  if (_analysisFailed(slot)) {
+    return ko
+        ? '분석을 완료하지 못했습니다. 자세한 사유는 상세에서 확인할 수 있습니다.'
+        : 'Analysis did not complete. See details for the recorded reason.';
+  }
+  if (slot.isPending) return ko ? '분석 대기 중입니다.' : 'Waiting for analysis.';
+  return ko
+      ? '상세에서 판단 근거를 확인할 수 있습니다.'
+      : 'See the analysis details for the recorded reason.';
+}
+
+class _TimelineStatus extends StatelessWidget {
+  const _TimelineStatus({super.key, required this.slot, required this.ko});
+
+  final AutomationTodayDecisionSlot slot;
+  final bool ko;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color) = switch (slot) {
+      _ when _analysisFailed(slot) => (ko ? '실패' : 'Failed', AppTheme.danger),
+      _ when slot.isPending => (ko ? '대기' : 'Pending', AppTheme.desktopMuted),
+      _ when slot.isPositionRefreshPending => (
+          ko ? '재시도 대기' : 'Retry pending',
+          AppTheme.warning
+        ),
+      _ when slot.isAnalysisHold => (ko ? '보류' : 'Hold', AppTheme.desktopMuted),
+      _ when slot.isScheduleComplete => (
+          ko ? '완료' : 'Complete',
+          AppTheme.desktopMuted
+        ),
+      _ when slot.executionBlocked || slot.isEntryRecoveryBlocked => (
+          ko ? '차단' : 'Blocked',
+          AppTheme.warning
+        ),
+      _ => switch ((slot.action ?? slot.signalStatus)?.toUpperCase()) {
+          'BUY' => (ko ? '매수' : 'Buy', AppTheme.positive),
+          'SELL' => (ko ? '매도' : 'Sell', AppTheme.desktopAccent),
+          'HOLD' => (ko ? '보류' : 'Hold', AppTheme.desktopMuted),
+          _ => (ko ? '미확인' : 'Unknown', AppTheme.desktopMuted),
+        },
+    };
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+            color: color.withValues(alpha: .12),
+            borderRadius: BorderRadius.circular(6)),
+        child: Text(label,
+            style: Theme.of(context)
+                .textTheme
+                .labelMedium
+                ?.copyWith(color: color, fontWeight: FontWeight.w700)),
+      ),
     );
   }
 }
@@ -340,15 +440,18 @@ class _TodayDecisionSlot extends StatelessWidget {
     required this.controller,
     required this.slot,
     this.showAnalysisAction = false,
+    this.showDiagnosticCodes = false,
   });
 
   final DashboardController controller;
   final AutomationTodayDecisionSlot slot;
   final bool showAnalysisAction;
+  final bool showDiagnosticCodes;
 
   @override
   Widget build(BuildContext context) {
     final english = controller.appLanguage.languageCode == 'en';
+    final failed = _analysisFailed(slot);
     final executionStatus = slot.executionBlocked
         ? 'BLOCKED'
         : slot.orderSubmitted
@@ -356,12 +459,12 @@ class _TodayDecisionSlot extends StatelessWidget {
             : slot.analysisPassed
                 ? 'ANALYZED'
                 : null;
-    final status = slot.isAnalysisHold
-        ? 'HOLD'
-        : slot.isScheduleComplete
-            ? 'DONE'
-            : slot.isFailed
-                ? 'FAILED'
+    final status = failed
+        ? 'FAILED'
+        : slot.isAnalysisHold
+            ? 'HOLD'
+            : slot.isScheduleComplete
+                ? 'DONE'
                 : slot.isPositionRefreshPending
                     ? 'RETRY_PENDING'
                     : slot.isEntryRecoveryBlocked
@@ -381,27 +484,31 @@ class _TodayDecisionSlot extends StatelessWidget {
                                     ? 'HOLD'
                                     : '\uBD84\uC11D \uACB0\uACFC \uC5C6\uC74C';
     final action = slot.action?.toUpperCase();
-    final showAction = showAnalysisAction &&
+    final showAction = !failed &&
+        showAnalysisAction &&
         action != status &&
         const {'BUY', 'SELL', 'HOLD'}.contains(action);
     final symbol = slot.symbol?.trim() ?? '';
-    final display = slot.isScheduleComplete
-        ? (english ? 'Today\'s analyses finished' : '오늘 분석 종료')
-        : slot.executionReasonCode == 'no_gpt_completed_execution_candidate'
-            ? (english
-                ? 'No eligible completed AI candidate'
-                : 'AI 분석 완료 후보 없음')
-            : slot.isAiScoreHold
-                ? '${slot.hasResult ? '${_displaySymbol(controller, symbol, slot.symbolName)} · ' : ''}'
-                    '${english ? 'AI score below threshold' : 'AI 점수 미달 · 매수 보류'}'
-                : slot.executionReasonCode == 'unresolved_entry_limit_hit'
-                    ? (english ? 'Unresolved entry limit' : '미완료 매수 주문 한도 차단')
-                    : slot.executionReasonCode == 'account_snapshot_unavailable'
+    final display = failed
+        ? (english ? 'Analysis failed' : '분석 실행 실패')
+        : slot.isScheduleComplete
+            ? (english ? 'Today\'s analyses finished' : '오늘 분석 종료')
+            : slot.executionReasonCode == 'no_gpt_completed_execution_candidate'
+                ? (english
+                    ? 'No eligible completed AI candidate'
+                    : 'AI 분석 완료 후보 없음')
+                : slot.isAiScoreHold
+                    ? '${slot.hasResult ? '${_displaySymbol(controller, symbol, slot.symbolName)} · ' : ''}'
+                        '${english ? 'AI score below threshold' : 'AI 점수 미달 · 매수 보류'}'
+                    : slot.executionReasonCode == 'unresolved_entry_limit_hit'
                         ? (english
-                            ? 'Account snapshot unavailable'
-                            : '계좌 조회 확인 미완료')
-                        : slot.isFailed
-                            ? (english ? 'Analysis failed' : '분석 실행 실패')
+                            ? 'Unresolved entry limit'
+                            : '미완료 매수 주문 한도 차단')
+                        : slot.executionReasonCode ==
+                                'account_snapshot_unavailable'
+                            ? (english
+                                ? 'Account snapshot unavailable'
+                                : '계좌 조회 확인 미완료')
                             : slot.isPositionRefreshPending
                                 ? (english ? 'Checking positions' : '포지션 확인 중')
                                 : slot.isEntryRecoveryBlocked &&
@@ -432,7 +539,7 @@ class _TodayDecisionSlot extends StatelessWidget {
     final executionExplanation = slot.executionReasonLabel(english: english) ??
         (slot.hasExecutionSummary ? slot.executionReasonCode : null);
     final score = executionExplanation ??
-        (slot.isFailed
+        (failed
             ? [
                 slot.failureStage == 'account_snapshot'
                     ? (english ? 'Account snapshot failed' : '계좌 조회 실패')
@@ -465,6 +572,13 @@ class _TodayDecisionSlot extends StatelessWidget {
         .where((value) => value.trim().isNotEmpty)
         .toSet()
         .join(' · ');
+    final diagnosticCodes = {
+      if (slot.executionReasonCode case final code?
+          when RegExp(r'^[a-zA-Z0-9]+_[a-zA-Z0-9_]+$').hasMatch(code))
+        code,
+      if (failed && slot.failureStage != null) slot.failureStage!,
+      if (failed && slot.httpStatus != null) 'HTTP ${slot.httpStatus}',
+    };
     final timestamp = parseTimestampToKst(slot.createdAtKst ??
         slot.createdAt ??
         slot.schedulerFinishedAt ??
@@ -488,8 +602,8 @@ class _TodayDecisionSlot extends StatelessWidget {
         children: [
           Text(
             '${slot.schedulerSlot} · ${showAction ? '$action · ' : ''}$status$timeText',
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: failed ? AppTheme.danger : Colors.white70,
               fontSize: 12,
               fontWeight: FontWeight.w800,
             ),
@@ -513,16 +627,17 @@ class _TodayDecisionSlot extends StatelessWidget {
               analysisScore,
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
-          if (slot.hasExecutionSummary)
+          if (slot.hasExecutionSummary && !failed)
             _ExecutionSummary(slot: slot, english: english)
-          else if (slot.hasAnalysisResult ||
+          else if ((!failed && slot.hasAnalysisResult) ||
               slot.orderBlockReason != null ||
               slot.orderStatus != 'NOT SUBMITTED') ...[
             const SizedBox(height: 3),
-            Text(
-              '${english ? 'AI decision' : 'AI 판단'}: ${slot.aiDecision ?? (slot.action ?? 'HOLD').toUpperCase()}',
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
-            ),
+            if (!failed)
+              Text(
+                '${english ? 'AI decision' : 'AI 판단'}: ${slot.aiDecision ?? (slot.action ?? 'HOLD').toUpperCase()}',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
             Text(
               '${english ? 'Order' : '주문 상태'}: ${slot.orderStatus}'
               '${slot.fillStatus == null || slot.fillStatus == slot.orderStatus ? '' : ' · ${english ? 'Fill' : '체결 상태'}: ${slot.fillStatus}'}',
@@ -535,7 +650,9 @@ class _TodayDecisionSlot extends StatelessWidget {
                 style: const TextStyle(color: Colors.white60, fontSize: 12),
               ),
           ],
-          if (reason.isNotEmpty && !slot.hasExecutionSummary) ...[
+          if (reason.isNotEmpty &&
+              !slot.hasExecutionSummary &&
+              (!showDiagnosticCodes || !diagnosticCodes.contains(reason))) ...[
             const SizedBox(height: 3),
             Text(
               reason,
@@ -544,6 +661,11 @@ class _TodayDecisionSlot extends StatelessWidget {
               style: const TextStyle(color: Colors.white60, fontSize: 12),
             ),
           ],
+          if (showDiagnosticCodes && diagnosticCodes.isNotEmpty)
+            Text(
+              '${english ? 'Diagnostics' : '진단 코드'} · ${diagnosticCodes.join(' · ')}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           if (slot.finalRankedTop5.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(

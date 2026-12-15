@@ -84,10 +84,11 @@ class HomeScreen extends StatelessWidget {
           child: LayoutBuilder(builder: (context, constraints) {
             final size = ResponsiveViewport.of(context, constraints);
             final desktop = size.isDesktop;
+            final gap = desktop ? AppTheme.desktopGap : 12.0;
             final safetyAction = !readOnlyUser &&
                     onOpenAdmin != null &&
                     controller.schedulerStatusLoaded
-                ? _HomeSafetyAction(controller: controller)
+                ? _HomeSafetyAction(controller: controller, desktop: desktop)
                 : null;
             final decisions = HomeLatestAiDecisionCard(
               controller: controller,
@@ -96,7 +97,32 @@ class HomeScreen extends StatelessWidget {
               compact: true,
               desktop: desktop,
             );
+            final mode = _OperationModeCard(
+              controller: controller,
+              userMode: readOnlyUser ? userTradingMode : null,
+              userLoading: readOnlyUser ? userTradingModeLoading : false,
+              onUserModeChanged: readOnlyUser ? onUserModeChanged : null,
+            );
+            final market = controller.isKisSelected
+                ? ExpansionTile(
+                    key: const ValueKey('home-market-regime-details'),
+                    tilePadding: desktop ? EdgeInsets.zero : null,
+                    title: Text(controller.strings.isKorean
+                        ? '시장 상황'
+                        : 'Market conditions'),
+                    children: [
+                      MarketRegimeGaugeCard(
+                        regime: controller.marketRegime,
+                        loading: controller.marketRegimeLoading,
+                        error: controller.marketRegimeError,
+                      ),
+                    ],
+                  )
+                : null;
             final operations = SectionCard(
+              key: const ValueKey('home-automation-panel'),
+              padding:
+                  EdgeInsets.all(desktop ? AppTheme.desktopCardPadding : 16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -112,13 +138,14 @@ class HomeScreen extends StatelessWidget {
                     userBrokerConfigured: userBrokerConfigured,
                     onOpenSettings: readOnlyUser ? onOpenSettings : null,
                   ),
-                  _OperationModeCard(
-                    controller: controller,
-                    userMode: readOnlyUser ? userTradingMode : null,
-                    userLoading: readOnlyUser ? userTradingModeLoading : false,
-                    onUserModeChanged: readOnlyUser ? onUserModeChanged : null,
-                  ),
-                  if (!desktop && safetyAction != null) safetyAction,
+                  if (desktop && market != null) ...[
+                    const Divider(height: 12),
+                    market,
+                  ],
+                  if (!desktop) ...[
+                    mode,
+                    if (safetyAction != null) safetyAction
+                  ],
                 ],
               ),
             );
@@ -126,6 +153,8 @@ class HomeScreen extends StatelessWidget {
               controller: controller,
               onOpen: onOpenAutomationProfile,
               userScoped: readOnlyUser,
+              desktop: desktop,
+              modeControl: desktop ? mode : null,
             );
             return RefreshIndicator(
               onRefresh: () => readOnlyUser
@@ -144,8 +173,8 @@ class HomeScreen extends StatelessWidget {
                   child: ListView(
                     key: const ValueKey('home-simple-scroll-view'),
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding:
-                        EdgeInsets.all(desktop ? 24 : AppTheme.pagePadding),
+                    padding: EdgeInsets.all(
+                        desktop ? AppTheme.desktopInset : AppTheme.pagePadding),
                     children: [
                       _HomeHeader(
                         controller: controller,
@@ -154,29 +183,22 @@ class HomeScreen extends StatelessWidget {
                         onOpenAdmin: desktop ? null : onOpenAdmin,
                         onOpenSettings: desktop ? null : onOpenSettings,
                         safetyAction: desktop ? safetyAction : null,
+                        desktop: desktop,
+                        onOpenAssets: desktop ? onOpenAssets : null,
                       ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: gap),
                       _CompactAssets(
                           controller: controller,
                           summary: portfolio,
                           desktop: desktop,
-                          onOpen: onOpenAssets),
-                      const SizedBox(height: 12),
+                          onOpen: desktop ? null : onOpenAssets),
+                      SizedBox(height: gap),
                       if (desktop)
                         ResponsiveColumns(
                           key: const ValueKey('home-operations-and-profile'),
                           columns: 2,
-                          children: [
-                            operations,
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                profile,
-                                const SizedBox(height: 12),
-                                decisions
-                              ],
-                            ),
-                          ],
+                          spacing: AppTheme.desktopGap,
+                          children: [operations, profile],
                         )
                       else ...[
                         operations,
@@ -185,24 +207,13 @@ class HomeScreen extends StatelessWidget {
                         const SizedBox(height: 12),
                         decisions,
                       ],
-                      if (controller.isKisSelected) ...[
-                        const SizedBox(height: 12),
+                      if (desktop) ...[
+                        SizedBox(height: gap),
+                        decisions,
+                      ] else if (market != null) ...[
+                        SizedBox(height: gap),
                         Material(
-                          type: MaterialType.transparency,
-                          child: ExpansionTile(
-                            key: const ValueKey('home-market-regime-details'),
-                            title: Text(controller.strings.isKorean
-                                ? '시장 상황'
-                                : 'Market conditions'),
-                            children: [
-                              MarketRegimeGaugeCard(
-                                regime: controller.marketRegime,
-                                loading: controller.marketRegimeLoading,
-                                error: controller.marketRegimeError,
-                              ),
-                            ],
-                          ),
-                        ),
+                            type: MaterialType.transparency, child: market),
                       ],
                       if (!readOnlyUser && controller.error != null) ...[
                         const SizedBox(height: 12),
@@ -229,7 +240,9 @@ class _HomeHeader extends StatelessWidget {
       this.environment,
       this.onOpenAdmin,
       this.onOpenSettings,
-      this.safetyAction});
+      this.safetyAction,
+      required this.desktop,
+      this.onOpenAssets});
 
   final DashboardController controller;
   final String? accountName;
@@ -237,10 +250,13 @@ class _HomeHeader extends StatelessWidget {
   final VoidCallback? onOpenAdmin;
   final VoidCallback? onOpenSettings;
   final Widget? safetyAction;
+  final bool desktop;
+  final VoidCallback? onOpenAssets;
 
   @override
   Widget build(BuildContext context) {
     final strings = controller.strings;
+    final hasContextBar = ResponsiveViewport.hasDesktopShell(context);
     final mode = switch (environment?.trim().toLowerCase()) {
       'live' => 'LIVE',
       'paper' => 'PAPER',
@@ -251,7 +267,17 @@ class _HomeHeader extends StatelessWidget {
         Expanded(
             child: Text(strings.home,
                 style: Theme.of(context).textTheme.headlineMedium)),
-        if (safetyAction != null) safetyAction!,
+        if (desktop && onOpenAssets != null)
+          TextButton.icon(
+            key: const ValueKey('home-open-assets'),
+            onPressed: onOpenAssets,
+            icon: const Icon(Icons.arrow_outward, size: 17),
+            label: Text(strings.isKorean ? '자산 보기' : 'View assets'),
+          ),
+        if (safetyAction != null) ...[
+          const SizedBox(width: 8),
+          safetyAction!,
+        ],
         if (onOpenSettings != null || onOpenAdmin != null)
           IconButton(
             key: ValueKey(onOpenSettings == null
@@ -262,13 +288,15 @@ class _HomeHeader extends StatelessWidget {
             icon: const Icon(Icons.settings_outlined),
           ),
       ]),
-      if (accountName != null || mode != null)
-        Text(
-            [if (accountName != null) accountName!, if (mode != null) mode]
-                .join(' · '),
-            key: const ValueKey('home-account-context')),
-      const SizedBox(height: 6),
-      GlobalBrokerSelector(controller: controller),
+      if (!hasContextBar) ...[
+        if (accountName != null || mode != null)
+          Text(
+              [if (accountName != null) accountName!, if (mode != null) mode]
+                  .join(' · '),
+              key: const ValueKey('home-account-context')),
+        const SizedBox(height: 6),
+        GlobalBrokerSelector(controller: controller),
+      ],
     ]);
   }
 }
@@ -317,30 +345,35 @@ class _CompactAssets extends StatelessWidget {
               account?.balanceUnavailable == false
                   ? account?.totalAssetValue
                   : null,
-              unknown)),
+              unknown),
+          prominent: desktop,
+          icon: desktop ? Icons.account_balance_wallet_outlined : null),
       AssetMetric(ko ? '평가손익' : 'Unrealized P/L',
           assetMoney(currency, pnl, unknown, signed: true),
-          profit: pnl),
+          profit: pnl,
+          prominent: desktop,
+          icon: desktop ? Icons.show_chart_outlined : null),
       AssetMetric(
           ko ? '보유 종목 수' : 'Held positions',
           account != null && !account.positionsUnavailable
               ? '${account.positionsCount}'
-              : unknown),
+              : unknown,
+          prominent: desktop,
+          icon: desktop ? Icons.layers_outlined : null),
     ];
     const key = ValueKey('home-portfolio-card');
     if (desktop) {
-      return Column(
-          key: key,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            heading,
-            ResponsiveColumns(
-              columns: 3,
-              children: [
-                for (final metric in metrics) SectionCard(child: metric)
-              ],
-            ),
-          ]);
+      return ResponsiveColumns(
+        key: key,
+        columns: MediaQuery.textScalerOf(context).scale(14) > 23 ? 1 : 3,
+        spacing: AppTheme.desktopGap,
+        children: [
+          for (final metric in metrics)
+            SectionCard(
+                padding: const EdgeInsets.all(AppTheme.desktopCardPadding),
+                child: metric),
+        ],
+      );
     }
     return SectionCard(
       key: key,
@@ -449,9 +482,10 @@ class _AutomationStatus extends StatelessWidget {
 }
 
 class _HomeSafetyAction extends StatelessWidget {
-  const _HomeSafetyAction({required this.controller});
+  const _HomeSafetyAction({required this.controller, required this.desktop});
 
   final DashboardController controller;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) {
@@ -464,38 +498,51 @@ class _HomeSafetyAction extends StatelessWidget {
     final label = canonical
         ? (ko ? '프로필 자동매매 정지' : 'Stop profile automation')
         : (ko ? '전역 킬 스위치 켜기' : 'Enable global kill switch');
+    final stop =
+        controller.killSwitchLoading || controller.automationModeLoading
+            ? null
+            : () async {
+                final confirmed = await showConfirmActionDialog(
+                  context,
+                  title: label,
+                  description: canonical
+                      ? (ko
+                          ? '프로필 자동매매 모드를 끕니다.'
+                          : 'Turn off the profile automation mode.')
+                      : (ko
+                          ? '전역 킬 스위치 적용 대상의 주문 경로를 차단합니다.'
+                          : 'Block order paths governed by the global kill switch.'),
+                );
+                if (!confirmed || !context.mounted) return;
+                final result = canonical
+                    ? await controller.turnOffAutomationMode()
+                    : await controller.toggleKillSwitch(true);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(result.message)),
+                  );
+                }
+              };
+    const key = ValueKey('home-emergency-stop');
+    const icon = Icon(Icons.stop_circle_outlined, color: AppTheme.danger);
+    if (desktop) {
+      return OutlinedButton.icon(
+        key: key,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppTheme.danger,
+          side: BorderSide(color: AppTheme.danger.withValues(alpha: .65)),
+          backgroundColor: AppTheme.danger.withValues(alpha: .07),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        ),
+        onPressed: stop,
+        icon: icon,
+        label: Text(label),
+      );
+    }
     return Align(
       alignment: Alignment.centerLeft,
       child: TextButton.icon(
-        key: const ValueKey('home-emergency-stop'),
-        onPressed:
-            controller.killSwitchLoading || controller.automationModeLoading
-                ? null
-                : () async {
-                    final confirmed = await showConfirmActionDialog(
-                      context,
-                      title: label,
-                      description: canonical
-                          ? (ko
-                              ? '프로필 자동매매 모드를 끕니다.'
-                              : 'Turn off the profile automation mode.')
-                          : (ko
-                              ? '전역 킬 스위치 적용 대상의 주문 경로를 차단합니다.'
-                              : 'Block order paths governed by the global kill switch.'),
-                    );
-                    if (!confirmed || !context.mounted) return;
-                    final result = canonical
-                        ? await controller.turnOffAutomationMode()
-                        : await controller.toggleKillSwitch(true);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(result.message)),
-                      );
-                    }
-                  },
-        icon: const Icon(Icons.stop_circle_outlined, color: AppTheme.danger),
-        label: Text(label),
-      ),
+          key: key, onPressed: stop, icon: icon, label: Text(label)),
     );
   }
 }
@@ -633,11 +680,17 @@ class _AccountConnectionCard extends StatelessWidget {
 
 class _AutomationProfileCard extends StatelessWidget {
   const _AutomationProfileCard(
-      {required this.controller, required this.userScoped, this.onOpen});
+      {required this.controller,
+      required this.userScoped,
+      required this.desktop,
+      this.onOpen,
+      this.modeControl});
 
   final DashboardController controller;
   final bool userScoped;
+  final bool desktop;
   final VoidCallback? onOpen;
+  final Widget? modeControl;
 
   @override
   Widget build(BuildContext context) {
@@ -669,8 +722,14 @@ class _AutomationProfileCard extends StatelessWidget {
             : null;
     return SectionCard(
       key: const ValueKey('home-automation-profile-card'),
+      padding: EdgeInsets.all(desktop ? AppTheme.desktopCardPadding : 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
+          if (desktop) ...[
+            const Icon(Icons.tune_rounded,
+                size: 19, color: AppTheme.desktopAccent),
+            const SizedBox(width: 8),
+          ],
           Expanded(
               child: Text(strings.automationProfile,
                   style: Theme.of(context).textTheme.titleMedium)),
@@ -681,15 +740,30 @@ class _AutomationProfileCard extends StatelessWidget {
               child: Text(strings.configure),
             ),
         ]),
-        Text(profileName?.trim().isNotEmpty == true
-            ? profileName!
-            : (strings.isKorean ? '활성 프로필 미확인' : 'Active profile unavailable')),
+        if (desktop) const SizedBox(height: 8),
+        Text(
+          profileName?.trim().isNotEmpty == true
+              ? profileName!
+              : (strings.isKorean
+                  ? '활성 프로필 미확인'
+                  : 'Active profile unavailable'),
+          style: desktop ? Theme.of(context).textTheme.titleMedium : null,
+        ),
         if (profileName?.trim().isNotEmpty == true && controller.isKisSelected)
-          Text([
-            'Pattern A',
-            'Pattern C V1',
-            if (model != null && model.isNotEmpty) 'GPT V1 ($model)'
-          ].join(' · ')),
+          Padding(
+            padding: EdgeInsets.only(top: desktop ? 8 : 0),
+            child: Text(
+                [
+                  'Pattern A',
+                  'Pattern C V1',
+                  if (model != null && model.isNotEmpty) 'GPT V1 ($model)'
+                ].join(' · '),
+                style: desktop ? Theme.of(context).textTheme.bodySmall : null),
+          ),
+        if (modeControl case final control?) ...[
+          const SizedBox(height: 10),
+          control,
+        ],
       ]),
     );
   }

@@ -22,6 +22,105 @@ class AppTheme {
   static const inputMinHeight = 52.0;
   static const pagePadding = 16.0;
 
+  static const desktopCanvas = Color(0xFF0D1420);
+  static const desktopSurface = Color(0xFF192537);
+  static const desktopRaised = Color(0xFF243247);
+  static const desktopNav = Color(0xFF111B2A);
+  static const desktopBorder = Color(0xFF34445B);
+  static const desktopText = Color(0xFFF1F5FC);
+  static const desktopMuted = Color(0xFFB6C5D9);
+  static const desktopAccent = Color(0xFF60A5FA);
+  static const desktopGap = 16.0;
+  static const desktopInset = 24.0;
+  static const desktopCardPadding = 20.0;
+  static const desktopRadius = 14.0;
+
+  static ThemeData desktopTheme(ThemeData base) {
+    final colors = base.colorScheme.copyWith(
+      primary: desktopAccent,
+      onPrimary: desktopCanvas,
+      secondary: desktopAccent,
+      onSecondary: desktopCanvas,
+      secondaryContainer: desktopRaised,
+      onSecondaryContainer: desktopText,
+      surface: desktopCanvas,
+      surfaceContainer: desktopSurface,
+      surfaceContainerHigh: desktopRaised,
+      onSurface: desktopText,
+      onSurfaceVariant: desktopMuted,
+      outline: desktopBorder,
+    );
+    final text =
+        base.textTheme.apply(bodyColor: desktopText, displayColor: desktopText);
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(inputRadius),
+      borderSide: const BorderSide(color: desktopBorder),
+    );
+    return base.copyWith(
+      colorScheme: colors,
+      scaffoldBackgroundColor: desktopCanvas,
+      cardColor: desktopSurface,
+      dividerColor: desktopBorder,
+      textTheme: text.copyWith(
+        headlineMedium:
+            text.headlineMedium?.copyWith(fontSize: 32, height: 1.15),
+        headlineSmall: text.headlineSmall
+            ?.copyWith(fontSize: 30, height: 1.15, fontWeight: FontWeight.w700),
+        titleLarge: text.titleLarge?.copyWith(fontSize: 20, height: 1.25),
+        titleMedium: text.titleMedium?.copyWith(fontSize: 18, height: 1.3),
+        bodyMedium: text.bodyMedium?.copyWith(fontSize: 15, height: 1.4),
+        bodySmall: text.bodySmall
+            ?.copyWith(fontSize: 13, height: 1.4, color: desktopMuted),
+        labelMedium:
+            text.labelMedium?.copyWith(fontSize: 13, color: desktopMuted),
+      ),
+      cardTheme: base.cardTheme.copyWith(
+        color: desktopSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(desktopRadius),
+          side: const BorderSide(color: desktopBorder),
+        ),
+      ),
+      dividerTheme: const DividerThemeData(color: desktopBorder, thickness: 1),
+      appBarTheme: base.appBarTheme
+          .copyWith(backgroundColor: desktopNav, foregroundColor: desktopText),
+      inputDecorationTheme: base.inputDecorationTheme.copyWith(
+        fillColor: desktopRaised,
+        border: border,
+        enabledBorder: border,
+        focusedBorder:
+            border.copyWith(borderSide: const BorderSide(color: desktopAccent)),
+      ),
+      chipTheme: base.chipTheme.copyWith(
+        backgroundColor: desktopRaised,
+        selectedColor: desktopAccent.withValues(alpha: .18),
+        side: const BorderSide(color: desktopBorder),
+        labelStyle: base.chipTheme.labelStyle?.copyWith(color: desktopText),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+          style: ButtonStyle(
+        backgroundColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected)
+                ? desktopAccent.withValues(alpha: .18)
+                : desktopNav),
+        foregroundColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.selected) ? desktopText : desktopMuted),
+        side: const WidgetStatePropertyAll(BorderSide(color: desktopBorder)),
+      )),
+      dataTableTheme: DataTableThemeData(
+        headingRowColor: const WidgetStatePropertyAll(desktopRaised),
+        headingTextStyle: text.labelMedium
+            ?.copyWith(color: desktopText, fontWeight: FontWeight.w700),
+        dataTextStyle: text.bodyMedium?.copyWith(fontSize: 14),
+        headingRowHeight: 42,
+        dataRowMinHeight: 46,
+        dataRowMaxHeight: 56,
+        columnSpacing: desktopGap,
+        horizontalMargin: desktopCardPadding,
+      ),
+    );
+  }
+
   static ThemeData get darkTheme {
     const scheme = ColorScheme.dark(
       surface: canvas,

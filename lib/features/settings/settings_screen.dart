@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/i18n/app_language.dart';
 import '../../core/network/api_client.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/widgets/confirm_action_dialog.dart';
 import '../../core/widgets/section_card.dart';
 import '../../core/widgets/responsive_layout.dart';
@@ -71,31 +72,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (desktop)
-                        SizedBox(
+                        Container(
                           key: const ValueKey('settings-desktop-categories'),
                           width: 220,
-                          child: ListView(
-                            padding: const EdgeInsets.fromLTRB(12, 16, 4, 16),
-                            children: [
-                              for (final (key, icon, label) in categories)
-                                ListTile(
-                                  leading: Icon(icon),
-                                  title: Text(label),
-                                  onTap: () {
-                                    if (key.currentContext case final target?) {
-                                      Scrollable.ensureVisible(target,
-                                          duration: const Duration(
-                                              milliseconds: 220));
-                                    }
-                                  },
-                                ),
-                            ],
+                          decoration: const BoxDecoration(
+                            color: AppTheme.desktopNav,
+                            border: Border(
+                                right:
+                                    BorderSide(color: AppTheme.desktopBorder)),
+                          ),
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: ListView(
+                              padding:
+                                  const EdgeInsets.all(AppTheme.desktopGap),
+                              children: [
+                                for (final (key, icon, label) in categories)
+                                  ListTile(
+                                    minLeadingWidth: 20,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8)),
+                                    leading: Icon(icon),
+                                    title: Text(label),
+                                    onTap: () {
+                                      if (key.currentContext
+                                          case final target?) {
+                                        Scrollable.ensureVisible(target,
+                                            duration: const Duration(
+                                                milliseconds: 220));
+                                      }
+                                    },
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       Expanded(
                         key: const ValueKey('settings-content'),
                         child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(16),
+                          padding: EdgeInsets.all(
+                              desktop ? AppTheme.desktopInset : 16),
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [

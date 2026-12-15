@@ -34,6 +34,39 @@ Future<void> resize(WidgetTester tester, Size size) async {
 
 void main() {
   testWidgets(
+      'failed analysis takes precedence over HOLD and keeps its diagnostic code',
+      (tester) async {
+    final fixture = ResponsiveDashboardFixture(failedAnalysis: true);
+    await mountDashboard(tester, fixture, size: const Size(1920, 1080));
+    final timeline = keyed('home-daily-analysis-timeline');
+    final status = keyed('home-timeline-result-13:30');
+    expect(find.descendant(of: status, matching: find.text('Failed')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: status, matching: find.text('Hold')), findsNothing);
+    expect(
+        find.descendant(
+            of: timeline, matching: find.textContaining('time limit')),
+        findsOneWidget);
+    expect(
+        tester.getSize(timeline).width,
+        greaterThan(
+            tester.getSize(keyed('home-automation-profile-card')).width));
+    await tester.tap(keyed('home-ai-slot-history'));
+    await tester.pumpAndSettle();
+    final details = keyed('home-ai-slot-card-13:30');
+    expect(
+        find.descendant(
+            of: details,
+            matching: find.textContaining('scheduler_task_timeout')),
+        findsWidgets);
+    expect(
+        find.descendant(
+            of: details, matching: find.textContaining('AI decision: HOLD')),
+        findsNothing);
+  });
+
+  testWidgets(
       'admin viewport switches navigation and Home columns without requests',
       (tester) async {
     final fixture = ResponsiveDashboardFixture();
@@ -64,12 +97,12 @@ void main() {
         expect(tester.getSize(keyed('home-operations-and-profile')).width,
             greaterThan(compact.width * 2));
         expect(
-            tester.getTopLeft(keyed('home-operation-mode-card')).dx,
+            tester.getTopLeft(keyed('home-automation-panel')).dx,
             lessThan(
                 tester.getTopLeft(keyed('home-automation-profile-card')).dx));
         expect(
             find.descendant(
-                of: keyed('desktop-navigation'), matching: find.text('LIVE')),
+                of: keyed('desktop-context-bar'), matching: find.text('LIVE')),
             findsOneWidget);
       }
       expect(fixture.requests, hasLength(requestCount));
@@ -86,7 +119,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(keyed('assets-desktop-allocation'), findsOneWidget);
     expect(keyed('assets-desktop-holdings'), findsOneWidget);
-    await tester.tap(find.text('Unrealized P/L').hitTestable().last);
+    final pnlColumn = find.descendant(
+        of: keyed('assets-desktop-holdings'),
+        matching: find.text('Unrealized P/L'));
+    await tester.ensureVisible(pnlColumn);
+    await tester.pumpAndSettle();
+    expect(pnlColumn.hitTestable(), findsOneWidget);
+    await tester.tap(pnlColumn);
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(keyed('asset-holding-035420')).dy,
         lessThan(tester.getTopLeft(keyed('asset-holding-000660')).dy));
@@ -122,7 +161,7 @@ void main() {
     expect(keyed('asset-holding-AAPL'), findsOneWidget);
     expect(
         find.descendant(
-            of: keyed('desktop-navigation'), matching: find.text('PAPER')),
+            of: keyed('desktop-context-bar'), matching: find.text('PAPER')),
         findsOneWidget);
     expect(fixture.requests, hasLength(requestCount));
     expect(

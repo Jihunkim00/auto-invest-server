@@ -74,6 +74,7 @@ class _AssetsScreenState extends State<AssetsScreen> {
               child: LayoutBuilder(builder: (context, constraints) {
                 final size = ResponsiveViewport.of(context, constraints);
                 final desktop = size.isDesktop;
+                final gap = desktop ? AppTheme.desktopGap : 12.0;
                 final details = _AccountDetails(
                   summary: summary,
                   currency: currency,
@@ -92,8 +93,9 @@ class _AssetsScreenState extends State<AssetsScreen> {
                     child: ListView(
                       key: ValueKey(
                           'assets-scroll-${controller.tradeFillContextKey}'),
-                      padding:
-                          EdgeInsets.all(desktop ? 24 : AppTheme.pagePadding),
+                      padding: EdgeInsets.all(desktop
+                          ? AppTheme.desktopInset
+                          : AppTheme.pagePadding),
                       children: [
                         Row(children: [
                           Expanded(
@@ -110,19 +112,26 @@ class _AssetsScreenState extends State<AssetsScreen> {
                             icon: const Icon(Icons.refresh),
                           ),
                         ]),
-                        Text([
-                          isKis ? 'KIS / KR' : 'Alpaca / US',
-                          switch (environment.trim().toLowerCase()) {
-                            'live' => 'LIVE',
-                            'paper' => 'PAPER',
-                            _ => label('환경 미확인', 'Environment unknown'),
-                          },
-                          currency,
-                        ].join(' · ')),
+                        if (!ResponsiveViewport.hasDesktopShell(context))
+                          Text([
+                            isKis ? 'KIS / KR' : 'Alpaca / US',
+                            switch (environment.trim().toLowerCase()) {
+                              'live' => 'LIVE',
+                              'paper' => 'PAPER',
+                              _ => label('환경 미확인', 'Environment unknown'),
+                            },
+                            currency,
+                          ].join(' · '))
+                        else
+                          Text(currency,
+                              style: Theme.of(context).textTheme.labelMedium),
                         const SizedBox(height: 4),
                         Text(
                             '${label('마지막 성공 조회', 'Last successful refresh')} · ${assetKst(lastSuccess, unknown)}',
-                            key: const ValueKey('assets-last-success')),
+                            key: const ValueKey('assets-last-success'),
+                            style: desktop
+                                ? Theme.of(context).textTheme.bodySmall
+                                : null),
                         if (loading) const LinearProgressIndicator(),
                         if (stale ||
                             failed ||
@@ -149,15 +158,16 @@ class _AssetsScreenState extends State<AssetsScreen> {
                             ko: ko,
                             unknown: unknown,
                             desktop: desktop),
-                        const SizedBox(height: 8),
+                        SizedBox(height: desktop ? gap : 8),
                         ResponsiveColumns(
                           columns: allocation == null ? 1 : 2,
+                          spacing: gap,
                           children: [
                             if (allocation != null) allocation,
                             details
                           ],
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: gap),
                         Wrap(
                           spacing: 8,
                           runSpacing: 4,
@@ -204,7 +214,7 @@ class _AssetsScreenState extends State<AssetsScreen> {
                           _AssetSection.transactions => widget.active
                               ? ResponsiveColumns(
                                   columns: desktop ? 2 : 1,
-                                  spacing: 8,
+                                  spacing: desktop ? gap : 8,
                                   children: [
                                       _OpenOrders(
                                           summary: summary,
@@ -271,22 +281,31 @@ class _AssetSummary extends StatelessWidget {
         : null;
     final assets = AssetMetric(ko ? '총자산' : 'Total assets',
         assetMoney(currency, balance?.totalAssetValue, unknown),
+        prominent: desktop,
+        icon: desktop ? Icons.account_balance_wallet_outlined : null,
         key: const ValueKey('assets-total-value'));
     final profit = AssetMetric(ko ? '평가손익' : 'Unrealized P/L',
         assetMoney(currency, pnl, unknown, signed: true),
-        profit: pnl);
+        profit: pnl,
+        prominent: desktop,
+        icon: desktop ? Icons.show_chart_outlined : null);
     final stock = AssetMetric(ko ? '주식 평가액' : 'Stock market value',
-        assetMoney(currency, value, unknown));
+        assetMoney(currency, value, unknown),
+        prominent: desktop, icon: desktop ? Icons.layers_outlined : null);
     final cashBalance = AssetMetric(
-        ko ? '현금 잔액' : 'Cash balance', assetMoney(currency, cash, unknown));
+        ko ? '현금 잔액' : 'Cash balance', assetMoney(currency, cash, unknown),
+        prominent: desktop, icon: desktop ? Icons.payments_outlined : null);
     const key = ValueKey('assets-summary-card');
     if (desktop) {
       return ResponsiveColumns(
         key: key,
         columns: MediaQuery.textScalerOf(context).scale(14) > 20 ? 2 : 4,
+        spacing: AppTheme.desktopGap,
         children: [
           for (final metric in [assets, cashBalance, stock, profit])
-            SectionCard(child: metric),
+            SectionCard(
+                padding: const EdgeInsets.all(AppTheme.desktopCardPadding),
+                child: metric),
         ],
       );
     }
@@ -576,6 +595,7 @@ class _HoldingsTableState extends State<_HoldingsTable> {
     return Card(
       key: const ValueKey('assets-desktop-holdings'),
       margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
       child: LayoutBuilder(builder: (context, constraints) {
         return SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -584,15 +604,11 @@ class _HoldingsTableState extends State<_HoldingsTable> {
             child: DataTable(
               sortAscending: _ascending,
               sortColumnIndex: _sortColumn,
-              headingRowHeight: 42,
-              dataRowMinHeight: 46,
-              dataRowMaxHeight: 68,
-              columnSpacing: 16,
-              horizontalMargin: 16,
               columns: [
                 for (var i = 0; i < columns.length; i++)
                   DataColumn(
                     label: Text(columns[i]),
+                    columnWidth: IntrinsicColumnWidth(flex: i == 0 ? 2.5 : 1),
                     numeric: i != 0,
                     onSort: (column, ascending) => setState(() {
                       _sortColumn = column;

@@ -13,6 +13,7 @@ import 'features/assets/assets_screen.dart';
 import 'features/auth/auth_gate.dart';
 import 'features/automation_profile/automation_profile_screen.dart';
 import 'features/dashboard/dashboard_controller.dart';
+import 'features/dashboard/widgets/broker_context_controls.dart';
 import 'features/home/home_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/user/user_home_screen.dart';
@@ -82,6 +83,17 @@ class _AutoInvestAppState extends State<AutoInvestApp> {
             Locale('en', 'US'),
           ],
           theme: AppTheme.darkTheme,
+          builder: (context, child) => LayoutBuilder(
+            builder: (context, constraints) {
+              final theme = Theme.of(context);
+              return Theme(
+                data: ViewportSize.fromWidth(constraints.maxWidth).isDesktop
+                    ? AppTheme.desktopTheme(theme)
+                    : theme,
+                child: child!,
+              );
+            },
+          ),
           home: _authEnabled
               ? AuthGate(
                   apiClient: _apiClient,
@@ -388,8 +400,8 @@ class _ResponsiveAppShell extends StatelessWidget {
             size: size,
             child: Scaffold(
               body: Row(children: [
-                if (size.isDesktop) ...[
-                  _DesktopRail(
+                if (size.isDesktop)
+                  _DesktopSidebar(
                     controller: controller,
                     size: size,
                     accountName: accountName,
@@ -399,11 +411,19 @@ class _ResponsiveAppShell extends StatelessWidget {
                     onOpenAdmin: onOpenAdmin,
                     destinations: destinations,
                   ),
-                  const VerticalDivider(width: 1),
-                ],
                 Expanded(
                   key: const ValueKey('responsive-app-pages'),
-                  child: IndexedStack(index: index, children: pages),
+                  child: Column(children: [
+                    if (size.isDesktop)
+                      _DesktopContextBar(
+                          controller: controller,
+                          size: size,
+                          showSelector: index == 0),
+                    Expanded(
+                      key: const ValueKey('responsive-page-stack'),
+                      child: IndexedStack(index: index, children: pages),
+                    ),
+                  ]),
                 ),
               ]),
               bottomNavigationBar: size.isDesktop
@@ -426,8 +446,8 @@ class _ResponsiveAppShell extends StatelessWidget {
       );
 }
 
-class _DesktopRail extends StatelessWidget {
-  const _DesktopRail({
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
     required this.controller,
     required this.size,
     required this.accountName,
@@ -449,8 +469,196 @@ class _DesktopRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
     final strings = controller.strings;
-    final extended = size == ViewportSize.wideDesktop;
+    final extended = size == ViewportSize.wideDesktop ||
+        MediaQuery.sizeOf(context).width >= 1200;
+    final brand = Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: AppTheme.desktopAccent,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Icon(Icons.show_chart_rounded,
+          size: 24, color: AppTheme.desktopCanvas),
+    );
+    final identity = accountName;
+    return Container(
+      key: const ValueKey('desktop-navigation'),
+      width: extended ? 212 : 76,
+      decoration: const BoxDecoration(
+        color: AppTheme.desktopNav,
+        border: Border(right: BorderSide(color: AppTheme.desktopBorder)),
+      ),
+      child: SafeArea(
+        right: false,
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+                extended ? 16 : 0, 21, extended ? 12 : 0, 24),
+            child: extended
+                ? Row(children: [
+                    brand,
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: Text('Auto Invest', style: text.titleMedium)),
+                  ])
+                : Center(child: Tooltip(message: 'Auto Invest', child: brand)),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              children: [
+                for (var i = 0; i < destinations.length; i++)
+                  _SidebarDestination(
+                    key: ValueKey('desktop-destination-$i'),
+                    icon: index == i ? destinations[i].$2 : destinations[i].$1,
+                    label: destinations[i].$3,
+                    selected: index == i,
+                    extended: extended,
+                    onTap: () => onSelect(i),
+                  ),
+                const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                    child: Divider()),
+                _SidebarDestination(
+                  key: const ValueKey('desktop-settings'),
+                  icon: Icons.settings_outlined,
+                  label: strings.settings,
+                  extended: extended,
+                  onTap: onOpenSettings,
+                ),
+                if (onOpenAdmin case final open?)
+                  _SidebarDestination(
+                    key: const ValueKey('desktop-admin'),
+                    icon: Icons.admin_panel_settings_outlined,
+                    label: strings.isKorean ? '관리자 도구' : 'Administration',
+                    extended: extended,
+                    onTap: open,
+                  ),
+              ],
+            ),
+          ),
+          if (identity != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+              child: Tooltip(
+                message: identity,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppTheme.desktopRaised,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                      mainAxisAlignment: extended
+                          ? MainAxisAlignment.start
+                          : MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.account_circle_outlined,
+                            size: 23, color: AppTheme.desktopMuted),
+                        if (extended) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: Text(identity,
+                                  style: text.labelLarge,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis)),
+                        ],
+                      ]),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _SidebarDestination extends StatelessWidget {
+  const _SidebarDestination(
+      {super.key,
+      required this.icon,
+      required this.label,
+      required this.extended,
+      required this.onTap,
+      this.selected = false});
+
+  final IconData icon;
+  final String label;
+  final bool extended;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? AppTheme.desktopText : AppTheme.desktopMuted;
+    final radius = BorderRadius.circular(10);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Tooltip(
+        message: extended ? '' : label,
+        child: Material(
+          color: selected
+              ? AppTheme.desktopAccent.withValues(alpha: .17)
+              : Colors.transparent,
+          borderRadius: radius,
+          child: Semantics(
+            button: true,
+            selected: selected,
+            label: label,
+            child: InkWell(
+              borderRadius: radius,
+              onTap: onTap,
+              child: ExcludeSemantics(
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 46),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                      mainAxisAlignment: extended
+                          ? MainAxisAlignment.start
+                          : MainAxisAlignment.center,
+                      children: [
+                        Icon(icon,
+                            size: 21,
+                            color: selected ? AppTheme.desktopAccent : color),
+                        if (extended) ...[
+                          const SizedBox(width: 10),
+                          Expanded(
+                              child: Text(label,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelLarge
+                                      ?.copyWith(color: color))),
+                        ],
+                      ]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopContextBar extends StatelessWidget {
+  const _DesktopContextBar(
+      {required this.controller,
+      required this.size,
+      required this.showSelector});
+
+  final DashboardController controller;
+  final ViewportSize size;
+  final bool showSelector;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = controller.strings;
     final scope = controller.isRegularUserSession
         ? controller
             .userBrokerAccountFor(controller.selectedProvider)
@@ -459,69 +667,52 @@ class _DesktopRail extends StatelessWidget {
                 ? controller.selectedPortfolioSummary.environment
                 : null) ??
             (controller.isKisSelected ? null : 'paper');
-    final environment = switch (scope?.trim().toLowerCase()) {
-      'live' => 'LIVE',
-      'paper' => 'PAPER',
-      _ => strings.unknownValue,
+    final (environment, color) = switch (scope?.trim().toLowerCase()) {
+      'live' => ('LIVE', AppTheme.warning),
+      'paper' => ('PAPER', AppTheme.desktopAccent),
+      _ => (strings.unknownValue, AppTheme.desktopMuted),
     };
-    final broker = controller.isKisSelected ? 'KIS / KR' : 'Alpaca / US';
-    final adminLabel = strings.isKorean ? '관리자 도구' : 'Administration';
-    Widget action(
-            String key, String label, IconData icon, VoidCallback onTap) =>
-        extended
-            ? TextButton.icon(
-                key: ValueKey(key),
-                onPressed: onTap,
-                icon: Icon(icon),
-                label: Text(label))
-            : IconButton(
-                key: ValueKey(key),
-                tooltip: label,
-                onPressed: onTap,
-                icon: Icon(icon));
-
-    return NavigationRail(
-      key: const ValueKey('desktop-navigation'),
-      extended: extended,
-      minWidth: 88,
-      minExtendedWidth: 192,
-      scrollable: true,
-      groupAlignment: -1,
-      labelType:
-          extended ? NavigationRailLabelType.none : NavigationRailLabelType.all,
-      selectedIndex: index,
-      onDestinationSelected: onSelect,
-      leading: SizedBox(
-        width: extended ? 168 : 76,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(children: [
-            const Icon(Icons.account_circle_outlined),
-            if (accountName case final name?)
-              Tooltip(
-                  message: name,
-                  child:
-                      Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
-            Text(broker, style: Theme.of(context).textTheme.labelSmall),
-            Text(environment,
-                key: const ValueKey('desktop-account-environment')),
-          ]),
+    final market = controller.isKisSelected ? 'KR' : 'US';
+    final broker = controller.isKisSelected ? 'KIS' : 'Alpaca';
+    return Container(
+      key: const ValueKey('desktop-context-bar'),
+      decoration: const BoxDecoration(
+        color: AppTheme.desktopNav,
+        border: Border(bottom: BorderSide(color: AppTheme.desktopBorder)),
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: size.dashboardMaxWidth),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppTheme.desktopInset, vertical: 7),
+            child: Row(children: [
+              if (showSelector)
+                GlobalBrokerSelector(controller: controller)
+              else
+                Text(broker, style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(width: 14),
+              Text(market, style: Theme.of(context).textTheme.labelMedium),
+              const Spacer(),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: .10),
+                  border: Border.all(color: color.withValues(alpha: .45)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(environment,
+                    key: const ValueKey('desktop-account-environment'),
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelLarge
+                        ?.copyWith(color: color, letterSpacing: .6)),
+              ),
+            ]),
+          ),
         ),
       ),
-      destinations: [
-        for (final (icon, selected, label) in destinations)
-          NavigationRailDestination(
-              icon: Icon(icon),
-              selectedIcon: Icon(selected),
-              label: Text(label)),
-      ],
-      trailing: Column(children: [
-        action('desktop-settings', strings.settings, Icons.settings_outlined,
-            onOpenSettings),
-        if (onOpenAdmin case final open?)
-          action('desktop-admin', adminLabel,
-              Icons.admin_panel_settings_outlined, open),
-      ]),
     );
   }
 }

@@ -5,10 +5,12 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 class ResponsiveDashboardFixture {
-  ResponsiveDashboardFixture({this.role = 'admin', this.stale = false});
+  ResponsiveDashboardFixture(
+      {this.role = 'admin', this.stale = false, this.failedAnalysis = false});
 
   final String role;
   final bool stale;
+  final bool failedAnalysis;
   final requests = <String>[];
   String get username => role == 'admin' ? 'fixture-admin' : 'fixture-user';
 
@@ -62,7 +64,7 @@ class ResponsiveDashboardFixture {
         },
       '/runs/automation/ai-decisions/today' ||
       '/users/me/trading/ai-decisions/today' =>
-        _decisions,
+        failedAnalysis ? _failedDecisions : _decisions,
       '/trading/fills' ||
       '/kis/account/executions' ||
       '/users/me/trading/executions' =>
@@ -226,6 +228,21 @@ class ResponsiveDashboardFixture {
         'final_buy_score': 58.5,
         'created_at': '2026-12-14T01:46:00Z'
       },
+    ],
+  };
+
+  static final _failedDecisions = {
+    ..._decisions,
+    'slots': [
+      {
+        'scheduler_slot': '13:30',
+        'status': 'failed',
+        'action': 'hold',
+        'reason': 'scheduler_task_timeout',
+        'failure_stage': 'candidate_analysis',
+        'created_at': '2026-12-14T04:31:00Z',
+      },
+      ..._decisions['slots'] as List,
     ],
   };
 }
