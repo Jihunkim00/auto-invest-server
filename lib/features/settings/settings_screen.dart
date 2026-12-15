@@ -4,12 +4,13 @@ import '../../core/i18n/app_language.dart';
 import '../../core/network/api_client.dart';
 import '../../core/widgets/confirm_action_dialog.dart';
 import '../../core/widgets/section_card.dart';
+import '../../core/widgets/responsive_layout.dart';
 import '../dashboard/dashboard_controller.dart';
 import '../../models/operation_mode.dart';
 import 'widgets/automation_mode_control_panel.dart';
 import 'widgets/automation_release_control_panel.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.controller,
@@ -22,7 +23,19 @@ class SettingsScreen extends StatelessWidget {
   final String? accountName;
 
   @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _safety = GlobalKey();
+  final _markets = GlobalKey();
+  final _risk = GlobalKey();
+  final _advanced = GlobalKey();
+  final _personal = GlobalKey();
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
@@ -33,66 +46,134 @@ class SettingsScreen extends StatelessWidget {
                   ? '관리자 권한이 필요합니다.'
                   : 'Administrator access required.'));
         }
+        final ko = strings.isKorean;
+        final markets = ko ? '시장 및 브로커 운영' : 'Market and broker operation';
+        final risk = ko ? '위험 관리' : 'Risk management';
+        final advanced = ko ? '고급 및 호환 설정' : 'Advanced and legacy settings';
+        final personal = ko ? '개인 설정' : 'Personal settings';
         return SafeArea(
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1040),
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  _OperationModeCard(controller: controller),
-                  const SizedBox(height: 12),
-                  _SettingsGroup(
-                    key: const ValueKey('settings-market-operation'),
-                    title: strings.isKorean
-                        ? '시장 및 브로커 운영'
-                        : 'Market and broker operation',
-                    icon: Icons.public_outlined,
+          child: LayoutBuilder(builder: (context, constraints) {
+            final size = ViewportSize.fromWidth(constraints.maxWidth);
+            final desktop = size.isDesktop;
+            final categories = [
+              (_safety, Icons.power_settings_new, ko ? '안전 제어' : 'Safety'),
+              (_markets, Icons.public_outlined, markets),
+              (_risk, Icons.shield_outlined, risk),
+              (_advanced, Icons.build_outlined, advanced),
+              (_personal, Icons.person_outline, ko ? '개인' : 'Personal'),
+            ];
+            return Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxWidth: desktop ? size.dashboardMaxWidth : 1040),
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _KisKrTradingCard(controller: controller),
-                      _AlpacaUsTradingCard(controller: controller),
-                    ],
-                  ),
-                  _SettingsGroup(
-                    key: const ValueKey('settings-risk-management'),
-                    title: strings.isKorean ? '위험 관리' : 'Risk management',
-                    icon: Icons.shield_outlined,
-                    children: [
-                      _RiskLimitsCard(controller: controller),
-                      _ExitRulesCard(controller: controller),
-                    ],
-                  ),
-                  _SettingsGroup(
-                    key: const ValueKey('settings-advanced-controls'),
-                    title: strings.isKorean
-                        ? '고급 및 호환 설정'
-                        : 'Advanced and legacy settings',
-                    icon: Icons.build_outlined,
-                    children: [
-                      AutomationModeControlPanel(controller: controller),
-                      AutomationReleaseControlPanel(controller: controller),
-                      _AdvancedFlagsCard(controller: controller),
-                    ],
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
-                    child: Text(
-                        strings.isKorean ? '개인 설정' : 'Personal settings',
-                        style: Theme.of(context).textTheme.titleMedium),
-                  ),
-                  AppLanguageSettingsCard(controller: controller),
-                  if (onLogout != null) ...[
-                    const SizedBox(height: 8),
-                    _AccountCard(
-                        controller: controller,
-                        accountName: accountName,
-                        onLogout: onLogout!),
-                  ],
-                ],
+                      if (desktop)
+                        SizedBox(
+                          key: const ValueKey('settings-desktop-categories'),
+                          width: 220,
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(12, 16, 4, 16),
+                            children: [
+                              for (final (key, icon, label) in categories)
+                                ListTile(
+                                  leading: Icon(icon),
+                                  title: Text(label),
+                                  onTap: () {
+                                    if (key.currentContext case final target?) {
+                                      Scrollable.ensureVisible(target,
+                                          duration: const Duration(
+                                              milliseconds: 220));
+                                    }
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      Expanded(
+                        key: const ValueKey('settings-content'),
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                KeyedSubtree(
+                                    key: _safety,
+                                    child: _OperationModeCard(
+                                        controller: controller)),
+                                const SizedBox(height: 12),
+                                KeyedSubtree(
+                                  key: _markets,
+                                  child: _SettingsGroup(
+                                    key: const ValueKey(
+                                        'settings-market-operation'),
+                                    title: markets,
+                                    icon: Icons.public_outlined,
+                                    columns: desktop ? 2 : 1,
+                                    children: [
+                                      _KisKrTradingCard(controller: controller),
+                                      _AlpacaUsTradingCard(
+                                          controller: controller),
+                                    ],
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _risk,
+                                  child: _SettingsGroup(
+                                    key: const ValueKey(
+                                        'settings-risk-management'),
+                                    title: risk,
+                                    icon: Icons.shield_outlined,
+                                    columns: desktop ? 2 : 1,
+                                    children: [
+                                      _RiskLimitsCard(controller: controller),
+                                      _ExitRulesCard(controller: controller),
+                                    ],
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _advanced,
+                                  child: _SettingsGroup(
+                                    key: const ValueKey(
+                                        'settings-advanced-controls'),
+                                    title: advanced,
+                                    icon: Icons.build_outlined,
+                                    children: [
+                                      AutomationModeControlPanel(
+                                          controller: controller),
+                                      AutomationReleaseControlPanel(
+                                          controller: controller),
+                                      _AdvancedFlagsCard(
+                                          controller: controller),
+                                    ],
+                                  ),
+                                ),
+                                Padding(
+                                  key: _personal,
+                                  padding:
+                                      const EdgeInsets.fromLTRB(4, 14, 4, 8),
+                                  child: Text(personal,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium),
+                                ),
+                                AppLanguageSettingsCard(controller: controller),
+                                if (widget.onLogout case final logout?) ...[
+                                  const SizedBox(height: 8),
+                                  _AccountCard(
+                                      controller: controller,
+                                      accountName: widget.accountName,
+                                      onLogout: logout),
+                                ],
+                              ]),
+                        ),
+                      ),
+                    ]),
               ),
-            ),
-          ),
+            );
+          }),
         );
       },
     );
@@ -104,10 +185,12 @@ class _SettingsGroup extends StatelessWidget {
       {super.key,
       required this.title,
       required this.icon,
-      required this.children});
+      required this.children,
+      this.columns = 1});
   final String title;
   final IconData icon;
   final List<Widget> children;
+  final int columns;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -119,8 +202,7 @@ class _SettingsGroup extends StatelessWidget {
           expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
           childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
           children: [
-            for (final child in children)
-              Padding(padding: const EdgeInsets.only(bottom: 8), child: child),
+            ResponsiveColumns(columns: columns, spacing: 8, children: children),
           ],
         ),
       );

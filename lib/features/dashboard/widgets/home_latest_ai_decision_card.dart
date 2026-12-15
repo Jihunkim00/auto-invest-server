@@ -21,12 +21,14 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
     this.nowKst,
     this.userScoped = false,
     this.compact = false,
+    this.desktop = false,
   });
 
   final DashboardController controller;
   final DateTime Function()? nowKst;
   final bool userScoped;
   final bool compact;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +37,10 @@ class HomeLatestAiDecisionCard extends StatelessWidget {
         controller.todayAiDecisionsLoaded ||
         controller.todayAiDecisionsError != null) {
       return _TodayDecisionSurface(
-          controller: controller, nowKst: nowKst, compact: compact);
+          controller: controller,
+          nowKst: nowKst,
+          compact: compact,
+          desktop: desktop);
     }
     final ko = controller.strings.isKorean;
     final candidates = _latestCandidates(controller);
@@ -141,11 +146,13 @@ class _TodayDecisionSurface extends StatelessWidget {
   const _TodayDecisionSurface({
     required this.controller,
     required this.compact,
+    required this.desktop,
     this.nowKst,
   });
 
   final DashboardController controller;
   final bool compact;
+  final bool desktop;
   final DateTime Function()? nowKst;
 
   @override
@@ -160,6 +167,7 @@ class _TodayDecisionSurface extends StatelessWidget {
       ...feed.executionHistory,
     ];
     final upcoming = slots.where((slot) => slot != latest && slot.isPending);
+    final recent = executed.skip(1).take(3).toList();
     final message = controller.todayAiDecisionsError != null
         ? (ko
             ? controller.todayAiDecisionsError
@@ -248,6 +256,13 @@ class _TodayDecisionSurface extends StatelessWidget {
                 controller: controller,
                 slot: latest,
                 showAnalysisAction: compact),
+          if (desktop &&
+              controller.todayAiDecisionsLoaded &&
+              message == null &&
+              recent.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _RecentDecisionsTable(controller: controller, slots: recent),
+          ],
           if (compact && extra.isNotEmpty)
             ExpansionTile(
               key: const ValueKey('home-ai-slot-history'),
@@ -260,6 +275,62 @@ class _TodayDecisionSurface extends StatelessWidget {
             ...extra,
         ],
       ),
+    );
+  }
+}
+
+class _RecentDecisionsTable extends StatelessWidget {
+  const _RecentDecisionsTable({required this.controller, required this.slots});
+
+  final DashboardController controller;
+  final List<AutomationTodayDecisionSlot> slots;
+
+  @override
+  Widget build(BuildContext context) {
+    final ko = controller.strings.isKorean;
+    TableRow row(List<String> values, {bool heading = false}) => TableRow(
+          children: [
+            for (final value in values)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Text(value,
+                    style: heading
+                        ? Theme.of(context).textTheme.labelMedium
+                        : null),
+              ),
+          ],
+        );
+    return Table(
+      key: const ValueKey('home-recent-decision-table'),
+      columnWidths: const {
+        0: FixedColumnWidth(84),
+        1: FlexColumnWidth(2),
+        2: FlexColumnWidth(2),
+        3: FlexColumnWidth(5)
+      },
+      border: TableBorder(
+          horizontalInside: BorderSide(color: Theme.of(context).dividerColor)),
+      children: [
+        row(
+            ko
+                ? ['시간 (KST)', '종목', '결과', '판단 사유']
+                : ['Slot (KST)', 'Symbol', 'Result', 'Decision reason'],
+            heading: true),
+        for (final slot in slots)
+          row([
+            slot.schedulerSlot,
+            _displaySymbol(controller, slot.symbol ?? '', slot.symbolName),
+            slot.executionBlocked
+                ? (ko ? '차단' : 'Blocked')
+                : (slot.action ?? slot.signalStatus ?? slot.status)
+                    .toUpperCase(),
+            slot.orderBlockReason ??
+                slot.finalFailureReason ??
+                slot.reason ??
+                slot.aiReason ??
+                controller.strings.unknownValue,
+          ]),
+      ],
     );
   }
 }

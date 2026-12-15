@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/i18n/app_language.dart';
 import 'core/network/api_client.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/responsive_layout.dart';
 import 'features/admin/admin_screen.dart';
 import 'features/ai/ai_screen.dart';
 import 'features/assets/assets_screen.dart';
@@ -210,50 +211,31 @@ class _RegularUserHomeState extends State<_RegularUserHome> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: [
-          UserHomeScreen(
-            key: ValueKey('user-home-screen-$_userHomeRevision'),
-            controller: widget.controller,
-            user: widget.user,
-            onOpenSettings: () => _openSettings(context),
-            onOpenAutomationProfile: () => _openAutomationProfile(context),
-            onOpenAssets: () => setState(() => _index = 2),
-          ),
-          AiScreen(
-            controller: widget.controller,
-            readOnly: true,
-          ),
-          UserAssetsScreen(
-            key: const ValueKey('user-assets-screen'),
-            controller: widget.controller,
-            active: _index == 2,
-          ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (value) => setState(() => _index = value),
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.home_outlined),
-            selectedIcon: const Icon(Icons.home),
-            label: widget.controller.strings.home,
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.auto_awesome_outlined),
-            selectedIcon: const Icon(Icons.auto_awesome),
-            label: widget.controller.strings.aiAssistant,
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.account_balance_wallet_outlined),
-            selectedIcon: const Icon(Icons.account_balance_wallet),
-            label: widget.controller.strings.assets,
-          ),
-        ],
-      ),
+    return _ResponsiveAppShell(
+      controller: widget.controller,
+      accountName: widget.user.username,
+      index: _index,
+      onSelect: (value) => setState(() => _index = value),
+      onOpenSettings: () => _openSettings(context),
+      pages: [
+        UserHomeScreen(
+          key: ValueKey('user-home-screen-$_userHomeRevision'),
+          controller: widget.controller,
+          user: widget.user,
+          onOpenSettings: () => _openSettings(context),
+          onOpenAutomationProfile: () => _openAutomationProfile(context),
+          onOpenAssets: () => setState(() => _index = 2),
+        ),
+        AiScreen(
+          controller: widget.controller,
+          readOnly: true,
+        ),
+        UserAssetsScreen(
+          key: const ValueKey('user-assets-screen'),
+          controller: widget.controller,
+          active: _index == 2,
+        ),
+      ],
     );
   }
 }
@@ -323,50 +305,223 @@ class _ExistingAutoInvestHomeState extends State<_ExistingAutoInvestHome> {
     );
   }
 
+  void _openSettings(BuildContext context) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(widget.controller.strings.settings)),
+        body: SettingsScreen(
+          controller: widget.controller,
+          accountName: widget.accountName,
+          onLogout:
+              widget.onLogout == null ? null : () => widget.onLogout!(context),
+        ),
+      ),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    return Builder(
-      builder: (appContext) => Scaffold(
-        body: IndexedStack(
-          index: _index,
-          children: [
-            HomeScreen(
-              controller: controller,
-              accountName: widget.accountName,
-              onOpenAdmin: () => _openAdmin(appContext),
-              onOpenAssets: () => _selectTab(2),
-              onOpenAutomationProfile: () => _openAutomationProfile(appContext),
-            ),
-            AiScreen(controller: controller),
-            AssetsScreen(
-              controller: controller,
-              active: _index == 2,
-            ),
-          ],
+    return _ResponsiveAppShell(
+      controller: controller,
+      accountName: widget.accountName,
+      index: _index,
+      onSelect: _selectTab,
+      onOpenSettings: () => _openSettings(context),
+      onOpenAdmin: () => _openAdmin(context),
+      pages: [
+        HomeScreen(
+          controller: controller,
+          accountName: widget.accountName,
+          onOpenAdmin: () => _openAdmin(context),
+          onOpenAssets: () => _selectTab(2),
+          onOpenAutomationProfile: () => _openAutomationProfile(context),
         ),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _index,
-          onDestinationSelected: _selectTab,
-          destinations: [
-            NavigationDestination(
-              icon: const Icon(Icons.home_outlined),
-              selectedIcon: const Icon(Icons.home),
-              label: controller.strings.home,
+        AiScreen(controller: controller),
+        AssetsScreen(
+          controller: controller,
+          active: _index == 2,
+        ),
+      ],
+    );
+  }
+}
+
+class _ResponsiveAppShell extends StatelessWidget {
+  const _ResponsiveAppShell({
+    required this.controller,
+    required this.index,
+    required this.pages,
+    required this.onSelect,
+    required this.onOpenSettings,
+    this.accountName,
+    this.onOpenAdmin,
+  });
+
+  final DashboardController controller;
+  final String? accountName;
+  final int index;
+  final List<Widget> pages;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenAdmin;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          final size = ViewportSize.fromWidth(constraints.maxWidth);
+          final strings = controller.strings;
+          final destinations = [
+            (Icons.home_outlined, Icons.home, strings.home),
+            (
+              Icons.auto_awesome_outlined,
+              Icons.auto_awesome,
+              strings.aiAssistant
             ),
-            NavigationDestination(
-              icon: const Icon(Icons.auto_awesome_outlined),
-              selectedIcon: const Icon(Icons.auto_awesome),
-              label: controller.strings.aiAssistant,
+            (
+              Icons.account_balance_wallet_outlined,
+              Icons.account_balance_wallet,
+              strings.assets
             ),
-            NavigationDestination(
-              icon: const Icon(Icons.account_balance_wallet_outlined),
-              selectedIcon: const Icon(Icons.account_balance_wallet),
-              label: controller.strings.assets,
+          ];
+          return ResponsiveViewport(
+            size: size,
+            child: Scaffold(
+              body: Row(children: [
+                if (size.isDesktop) ...[
+                  _DesktopRail(
+                    controller: controller,
+                    size: size,
+                    accountName: accountName,
+                    index: index,
+                    onSelect: onSelect,
+                    onOpenSettings: onOpenSettings,
+                    onOpenAdmin: onOpenAdmin,
+                    destinations: destinations,
+                  ),
+                  const VerticalDivider(width: 1),
+                ],
+                Expanded(
+                  key: const ValueKey('responsive-app-pages'),
+                  child: IndexedStack(index: index, children: pages),
+                ),
+              ]),
+              bottomNavigationBar: size.isDesktop
+                  ? null
+                  : NavigationBar(
+                      key: const ValueKey('compact-navigation'),
+                      selectedIndex: index,
+                      onDestinationSelected: onSelect,
+                      destinations: [
+                        for (final (icon, selected, label) in destinations)
+                          NavigationDestination(
+                              icon: Icon(icon),
+                              selectedIcon: Icon(selected),
+                              label: label),
+                      ],
+                    ),
             ),
-          ],
+          );
+        },
+      );
+}
+
+class _DesktopRail extends StatelessWidget {
+  const _DesktopRail({
+    required this.controller,
+    required this.size,
+    required this.accountName,
+    required this.index,
+    required this.onSelect,
+    required this.onOpenSettings,
+    required this.onOpenAdmin,
+    required this.destinations,
+  });
+
+  final DashboardController controller;
+  final ViewportSize size;
+  final String? accountName;
+  final int index;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenAdmin;
+  final List<(IconData, IconData, String)> destinations;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = controller.strings;
+    final extended = size == ViewportSize.wideDesktop;
+    final scope = controller.isRegularUserSession
+        ? controller
+            .userBrokerAccountFor(controller.selectedProvider)
+            ?.environment
+        : (controller.portfolioLoaded
+                ? controller.selectedPortfolioSummary.environment
+                : null) ??
+            (controller.isKisSelected ? null : 'paper');
+    final environment = switch (scope?.trim().toLowerCase()) {
+      'live' => 'LIVE',
+      'paper' => 'PAPER',
+      _ => strings.unknownValue,
+    };
+    final broker = controller.isKisSelected ? 'KIS / KR' : 'Alpaca / US';
+    final adminLabel = strings.isKorean ? '관리자 도구' : 'Administration';
+    Widget action(
+            String key, String label, IconData icon, VoidCallback onTap) =>
+        extended
+            ? TextButton.icon(
+                key: ValueKey(key),
+                onPressed: onTap,
+                icon: Icon(icon),
+                label: Text(label))
+            : IconButton(
+                key: ValueKey(key),
+                tooltip: label,
+                onPressed: onTap,
+                icon: Icon(icon));
+
+    return NavigationRail(
+      key: const ValueKey('desktop-navigation'),
+      extended: extended,
+      minWidth: 88,
+      minExtendedWidth: 192,
+      scrollable: true,
+      groupAlignment: -1,
+      labelType:
+          extended ? NavigationRailLabelType.none : NavigationRailLabelType.all,
+      selectedIndex: index,
+      onDestinationSelected: onSelect,
+      leading: SizedBox(
+        width: extended ? 168 : 76,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(children: [
+            const Icon(Icons.account_circle_outlined),
+            if (accountName case final name?)
+              Tooltip(
+                  message: name,
+                  child:
+                      Text(name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            Text(broker, style: Theme.of(context).textTheme.labelSmall),
+            Text(environment,
+                key: const ValueKey('desktop-account-environment')),
+          ]),
         ),
       ),
+      destinations: [
+        for (final (icon, selected, label) in destinations)
+          NavigationRailDestination(
+              icon: Icon(icon),
+              selectedIcon: Icon(selected),
+              label: Text(label)),
+      ],
+      trailing: Column(children: [
+        action('desktop-settings', strings.settings, Icons.settings_outlined,
+            onOpenSettings),
+        if (onOpenAdmin case final open?)
+          action('desktop-admin', adminLabel,
+              Icons.admin_panel_settings_outlined, open),
+      ]),
     );
   }
 }

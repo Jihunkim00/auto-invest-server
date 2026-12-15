@@ -105,9 +105,16 @@ void main() {
       expect(find.byKey(const ValueKey('asset-holding-FAKE0')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('asset-holding-FAKE0')));
       await tester.pumpAndSettle();
-      expect(find.text('평균 매입가'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('assets-account-details')));
-      await tester.pumpAndSettle();
+      if (width < 1024) {
+        expect(find.text('평균 매입가'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('assets-account-details')));
+        await tester.pumpAndSettle();
+      } else {
+        expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('평균 매입가')), findsOneWidget);
+        await tester.tap(find.text('닫기'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('assets-desktop-account-details')), findsOneWidget);
+      }
       expect(find.text('₩150,000'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('assets-performance-tab')));
       await tester.pumpAndSettle();

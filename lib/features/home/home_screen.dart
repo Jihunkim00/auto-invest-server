@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/section_card.dart';
+import '../../core/widgets/responsive_layout.dart';
 import '../../core/utils/timestamp_formatter.dart';
 import '../../core/widgets/confirm_action_dialog.dart';
 import '../assets/asset_metrics.dart';
@@ -80,110 +81,141 @@ class HomeScreen extends StatelessWidget {
             portfolio?.environment ??
             (!readOnlyUser && !controller.isKisSelected ? 'paper' : null);
         return SafeArea(
-          child: RefreshIndicator(
-            onRefresh: () => readOnlyUser
-                ? Future.wait([
-                    controller.refreshSelectedAccount(),
-                    controller.loadUserHomeRecentActivity(),
-                    if (controller.isKisSelected)
-                      controller.loadMarketRegime(silent: true),
-                  ])
-                : controller.load(),
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1040),
-                child: ListView(
-                  key: const ValueKey('home-simple-scroll-view'),
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(AppTheme.pagePadding),
-                  children: [
-                    _HomeHeader(
-                      controller: controller,
-                      accountName: accountName,
-                      environment: environment,
-                      onOpenAdmin: onOpenAdmin,
-                      onOpenSettings: onOpenSettings,
-                    ),
-                    const SizedBox(height: 12),
-                    _CompactAssets(
+          child: LayoutBuilder(builder: (context, constraints) {
+            final size = ResponsiveViewport.of(context, constraints);
+            final desktop = size.isDesktop;
+            final safetyAction = !readOnlyUser &&
+                    onOpenAdmin != null &&
+                    controller.schedulerStatusLoaded
+                ? _HomeSafetyAction(controller: controller)
+                : null;
+            final decisions = HomeLatestAiDecisionCard(
+              controller: controller,
+              nowKst: nowKst,
+              userScoped: readOnlyUser,
+              compact: true,
+              desktop: desktop,
+            );
+            final operations = SectionCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _AutomationStatus(
+                      controller: controller, userScoped: readOnlyUser),
+                  _AccountConnectionCard(
+                    controller: controller,
+                    readOnlyUser: readOnlyUser,
+                    userSnapshot: userSnapshot,
+                    userLoading: userLoading,
+                    userError: userError,
+                    userState: userState,
+                    userBrokerConfigured: userBrokerConfigured,
+                    onOpenSettings: readOnlyUser ? onOpenSettings : null,
+                  ),
+                  _OperationModeCard(
+                    controller: controller,
+                    userMode: readOnlyUser ? userTradingMode : null,
+                    userLoading: readOnlyUser ? userTradingModeLoading : false,
+                    onUserModeChanged: readOnlyUser ? onUserModeChanged : null,
+                  ),
+                  if (!desktop && safetyAction != null) safetyAction,
+                ],
+              ),
+            );
+            final profile = _AutomationProfileCard(
+              controller: controller,
+              onOpen: onOpenAutomationProfile,
+              userScoped: readOnlyUser,
+            );
+            return RefreshIndicator(
+              onRefresh: () => readOnlyUser
+                  ? Future.wait([
+                      controller.refreshSelectedAccount(),
+                      controller.loadUserHomeRecentActivity(),
+                      if (controller.isKisSelected)
+                        controller.loadMarketRegime(silent: true),
+                    ])
+                  : controller.load(),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxWidth: desktop ? size.dashboardMaxWidth : 1040),
+                  child: ListView(
+                    key: const ValueKey('home-simple-scroll-view'),
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding:
+                        EdgeInsets.all(desktop ? 24 : AppTheme.pagePadding),
+                    children: [
+                      _HomeHeader(
                         controller: controller,
-                        summary: portfolio,
-                        onOpen: onOpenAssets),
-                    const SizedBox(height: 12),
-                    SectionCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _AutomationStatus(
-                              controller: controller, userScoped: readOnlyUser),
-                          _AccountConnectionCard(
-                            controller: controller,
-                            readOnlyUser: readOnlyUser,
-                            userSnapshot: userSnapshot,
-                            userLoading: userLoading,
-                            userError: userError,
-                            userState: userState,
-                            userBrokerConfigured: userBrokerConfigured,
-                            onOpenSettings:
-                                readOnlyUser ? onOpenSettings : null,
-                          ),
-                          _OperationModeCard(
-                            controller: controller,
-                            userMode: readOnlyUser ? userTradingMode : null,
-                            userLoading:
-                                readOnlyUser ? userTradingModeLoading : false,
-                            onUserModeChanged:
-                                readOnlyUser ? onUserModeChanged : null,
-                          ),
-                          if (!readOnlyUser &&
-                              onOpenAdmin != null &&
-                              controller.schedulerStatusLoaded)
-                            _HomeSafetyAction(controller: controller),
-                        ],
+                        accountName: accountName,
+                        environment: environment,
+                        onOpenAdmin: desktop ? null : onOpenAdmin,
+                        onOpenSettings: desktop ? null : onOpenSettings,
+                        safetyAction: desktop ? safetyAction : null,
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    _AutomationProfileCard(
-                      controller: controller,
-                      onOpen: onOpenAutomationProfile,
-                      userScoped: readOnlyUser,
-                    ),
-                    const SizedBox(height: 12),
-                    HomeLatestAiDecisionCard(
-                        controller: controller,
-                        nowKst: nowKst,
-                        userScoped: readOnlyUser,
-                        compact: true),
-                    if (controller.isKisSelected) ...[
                       const SizedBox(height: 12),
-                      Material(
-                        type: MaterialType.transparency,
-                        child: ExpansionTile(
-                          key: const ValueKey('home-market-regime-details'),
-                          title: Text(controller.strings.isKorean
-                              ? '시장 상황'
-                              : 'Market conditions'),
+                      _CompactAssets(
+                          controller: controller,
+                          summary: portfolio,
+                          desktop: desktop,
+                          onOpen: onOpenAssets),
+                      const SizedBox(height: 12),
+                      if (desktop)
+                        ResponsiveColumns(
+                          key: const ValueKey('home-operations-and-profile'),
+                          columns: 2,
                           children: [
-                            MarketRegimeGaugeCard(
-                              regime: controller.marketRegime,
-                              loading: controller.marketRegimeLoading,
-                              error: controller.marketRegimeError,
+                            operations,
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                profile,
+                                const SizedBox(height: 12),
+                                decisions
+                              ],
                             ),
                           ],
+                        )
+                      else ...[
+                        operations,
+                        const SizedBox(height: 12),
+                        profile,
+                        const SizedBox(height: 12),
+                        decisions,
+                      ],
+                      if (controller.isKisSelected) ...[
+                        const SizedBox(height: 12),
+                        Material(
+                          type: MaterialType.transparency,
+                          child: ExpansionTile(
+                            key: const ValueKey('home-market-regime-details'),
+                            title: Text(controller.strings.isKorean
+                                ? '시장 상황'
+                                : 'Market conditions'),
+                            children: [
+                              MarketRegimeGaugeCard(
+                                regime: controller.marketRegime,
+                                loading: controller.marketRegimeLoading,
+                                error: controller.marketRegimeError,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
+                      if (!readOnlyUser && controller.error != null) ...[
+                        const SizedBox(height: 12),
+                        _InlineNotice(
+                            message: controller.error!,
+                            color: AppTheme.warning),
+                      ],
                     ],
-                    if (!readOnlyUser && controller.error != null) ...[
-                      const SizedBox(height: 12),
-                      _InlineNotice(
-                          message: controller.error!, color: AppTheme.warning),
-                    ],
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          }),
         );
       },
     );
@@ -196,13 +228,15 @@ class _HomeHeader extends StatelessWidget {
       this.accountName,
       this.environment,
       this.onOpenAdmin,
-      this.onOpenSettings});
+      this.onOpenSettings,
+      this.safetyAction});
 
   final DashboardController controller;
   final String? accountName;
   final String? environment;
   final VoidCallback? onOpenAdmin;
   final VoidCallback? onOpenSettings;
+  final Widget? safetyAction;
 
   @override
   Widget build(BuildContext context) {
@@ -217,6 +251,7 @@ class _HomeHeader extends StatelessWidget {
         Expanded(
             child: Text(strings.home,
                 style: Theme.of(context).textTheme.headlineMedium)),
+        if (safetyAction != null) safetyAction!,
         if (onOpenSettings != null || onOpenAdmin != null)
           IconButton(
             key: ValueKey(onOpenSettings == null
@@ -240,10 +275,14 @@ class _HomeHeader extends StatelessWidget {
 
 class _CompactAssets extends StatelessWidget {
   const _CompactAssets(
-      {required this.controller, required this.summary, this.onOpen});
+      {required this.controller,
+      required this.summary,
+      required this.desktop,
+      this.onOpen});
 
   final DashboardController controller;
   final PortfolioSummary? summary;
+  final bool desktop;
   final VoidCallback? onOpen;
 
   @override
@@ -259,38 +298,55 @@ class _CompactAssets extends StatelessWidget {
             (!account.balanceUnavailable || !account.positionsUnavailable)
         ? account.totalUnrealizedPl
         : null;
-    return SectionCard(
-      key: const ValueKey('home-portfolio-card'),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(
-              child: Text(strings.assets,
-                  style: Theme.of(context).textTheme.titleMedium)),
-          if (onOpen != null)
-            TextButton(
-              key: const ValueKey('home-open-assets'),
-              onPressed: onOpen,
-              child: Text(ko ? '자산 보기' : 'View assets'),
+    final heading = Row(children: [
+      Expanded(
+          child: Text(strings.assets,
+              style: Theme.of(context).textTheme.titleMedium)),
+      if (onOpen != null)
+        TextButton(
+          key: const ValueKey('home-open-assets'),
+          onPressed: onOpen,
+          child: Text(ko ? '자산 보기' : 'View assets'),
+        ),
+    ]);
+    final metrics = [
+      AssetMetric(
+          ko ? '총자산' : 'Total assets',
+          assetMoney(
+              currency,
+              account?.balanceUnavailable == false
+                  ? account?.totalAssetValue
+                  : null,
+              unknown)),
+      AssetMetric(ko ? '평가손익' : 'Unrealized P/L',
+          assetMoney(currency, pnl, unknown, signed: true),
+          profit: pnl),
+      AssetMetric(
+          ko ? '보유 종목 수' : 'Held positions',
+          account != null && !account.positionsUnavailable
+              ? '${account.positionsCount}'
+              : unknown),
+    ];
+    const key = ValueKey('home-portfolio-card');
+    if (desktop) {
+      return Column(
+          key: key,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            heading,
+            ResponsiveColumns(
+              columns: 3,
+              children: [
+                for (final metric in metrics) SectionCard(child: metric)
+              ],
             ),
-        ]),
-        AssetMetrics(minColumnWidth: 106, children: [
-          AssetMetric(
-              ko ? '총자산' : 'Total assets',
-              assetMoney(
-                  currency,
-                  account?.balanceUnavailable == false
-                      ? account?.totalAssetValue
-                      : null,
-                  unknown)),
-          AssetMetric(ko ? '평가손익' : 'Unrealized P/L',
-              assetMoney(currency, pnl, unknown, signed: true),
-              profit: pnl),
-          AssetMetric(
-              ko ? '보유 종목 수' : 'Held positions',
-              account != null && !account.positionsUnavailable
-                  ? '${account.positionsCount}'
-                  : unknown),
-        ]),
+          ]);
+    }
+    return SectionCard(
+      key: key,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        heading,
+        AssetMetrics(minColumnWidth: 106, children: metrics),
       ]),
     );
   }
